@@ -139,19 +139,21 @@ func keyboardApp() -> pid_t? {
 final class Watch {
   private let old = Set(windows(.optionAll).map(\.id)), front = FrontProcess(), start = pointer()
   private(set) var longest: [String: Double] = [:], overTheEdge = 0.0, away = 0.0, fronts: [String] = [], keyboard: [String] = [], pointerMoves = 0, longestGap = 0.0
-  private var since: [Int: Double] = [:], frontLeft: Double?, last: Double?, running = true
+  private var since: [Int: Double] = [:], frontLeft: Double?, last: Double?, keyboardPid: pid_t?, running = true
   private let threads = DispatchGroup()
 
   init() {
     for (pause, look) in [(300, lookAtFront), (4000, lookAtWindows), (20_000, lookAtKeyboard)] as [(UInt32, (Double) -> Void)] {
       threads.enter()
-      Thread.detachNewThread { [self] in
+      let thread = Thread { [self] in
         while running {
           look(CFAbsoluteTimeGetCurrent())
           usleep(pause)
         }
         threads.leave()
       }
+      thread.qualityOfService = .userInteractive
+      thread.start()
     }
   }
 
@@ -181,9 +183,9 @@ final class Watch {
   }
 
   private func lookAtKeyboard(_: Double) {
-    guard let pid = keyboardApp() else { return }
-    let name = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "\(pid)"
-    if name != keyboard.last { keyboard.append(name) }
+    guard let pid = keyboardApp(), pid != keyboardPid else { return }
+    keyboardPid = pid
+    keyboard.append(NSRunningApplication(processIdentifier: pid)?.localizedName ?? "\(pid)")
   }
 
   func stop() {
