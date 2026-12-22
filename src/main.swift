@@ -342,6 +342,8 @@ final class Keeper: NSObject {
       if area.contains(window.middle) && !isAgents(window.pid) {
         moveApp(window.pid, to: ownerDesktop)
       } else if window.isOnRealDisplay && agents.contains(window.pid) {
+        // macOS moves windows only when the desktop of their app changes.
+        SLSProcessAssignToSpace(connection, window.pid, 0)
         SLSProcessAssignToSpace(connection, window.pid, aiDesktop)
       }
     }
