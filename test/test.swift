@@ -383,6 +383,19 @@ func hideWindow() -> pid_t {
   return pid
 }
 
+/// Waits until no program has hidden a window for a second. A keeper that is killed cannot wait for that itself.
+func waitUntilNothingIsHidden() {
+  var last = CFAbsoluteTimeGetCurrent()
+  _ = wait(60) {
+    let areas = displays().map(CGDisplayBounds)
+    for window in windows(.optionAll) where (0..<20).contains(window.layer) && !areas.contains(where: { $0.intersects(window.frame) }) {
+      var open = false
+      if SLSWindowIsOrderedIn(CGSMainConnectionID(), CGWindowID(window.id), &open) == .success && open { last = CFAbsoluteTimeGetCurrent() }
+    }
+    return CFAbsoluteTimeGetCurrent() - last > 1
+  }
+}
+
 func hiddenWindow(_ waited: Bool, _ shown: Double) -> String {
   "the AI display \(waited ? "waited" : "DID NOT WAIT") until the hidden window of another program was gone, which was on the real display for \(ms(shown))"
 }
@@ -454,6 +467,7 @@ for way in ["off", "kill -9"] {
     }
     check("6 turning off", waited && shown == 0, hiddenWindow(waited, shown))
   } else {
+    waitUntilNothingIsHidden()
     run(["pkill", "-9", "-f", "ai-display keep"])
   }
   let gone = wait(60) { displays().count == before.displays.count }
