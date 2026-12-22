@@ -152,7 +152,7 @@ final class Keeper: NSObject {
   private func addDisplay() {
     if neighbor() == nil { fail("no screen of the owner is on") }
     let patience = Date() + 60
-    while !nothingIsHidden() {
+    while !nothingIsHidden() || !ownerPauses() && Date() < patience {
       if patience < Date() { fail("\(hiddenWarning()) Try again later.") }
       usleep(50_000)
     }
@@ -366,7 +366,7 @@ final class Keeper: NSObject {
     }
     putBackWindows()
     if !agents.isEmpty { lastUse = Date() } else if lastUse.timeIntervalSinceNow < -600 && !offAsked { turnOff() }
-    if offAsked && nothingIsHidden() { exit(0) }
+    if offAsked && nothingIsHidden() && ownerPauses() { exit(0) }
   }
 }
 
@@ -406,12 +406,17 @@ func ownerIsPressing() -> Bool {
     || CGEventSource.keyState(.hidSystemState, key: enter)
 }
 
+/// Whether the owner has not touched the mouse or keyboard for three seconds. When a display comes or goes, macOS stops the pointer for 0.2 s and can lose
+/// what is typed in that time, so the AI display waits for such a pause.
+func ownerPauses() -> Bool { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: anyInput) > 3 }
+
+let anyInput = CGEventType(rawValue: ~0)!
+
 /// How often `guardPointer` has looked. `look` ends the keeper when this stands still.
 private let guardRounds = OSAllocatedUnfairLock(initialState: 0)
 
 /// Sends the pointer back from the AI display, and tells the keeper when the owner presses something. It has a thread of its own, because it cannot wait.
 func guardPointer() {
-  let anyInput = CGEventType(rawValue: ~0)!
   var wasPressed = false, roundsAway = 0
   while true {
     guardRounds.withLock { $0 += 1 }
@@ -614,10 +619,8 @@ switch arguments.first {
 case "open": open(Array(arguments.dropFirst()))
 case "show", "take":
   guard arguments.count == 2, let pid = pid_t(arguments[1]), kill(pid, 0) == 0 else { fail(usage) }
-  // An app that comes on top has the keyboard for a moment, and a key that the owner types right then could answer it. So `show` waits for a pause, 10 s at most.
-  if arguments[0] == "show" {
-    for _ in 0..<100 where CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) < 1 { usleep(100_000) }
-  }
+  // An app that comes on top has the keyboard for a moment, and a key or a click of the owner right then could answer it. So `show` waits for a pause, a minute at most.
+  if arguments[0] == "show" { for _ in 0..<600 where !ownerPauses() { usleep(100_000) } }
   guard let problem = ask(arguments) else { fail("the AI display is off") }
   if !problem.isEmpty { fail(problem) }
 case "list":
@@ -631,10 +634,10 @@ case "list":
   }
 case "off":
   guard ask(["off"]) != nil else { break }
-  let end = Date() + 3
+  let end = Date() + 5
   while displays().contains(where: { CGDisplayVendorNumber($0) == vendor }) {
     if end < Date() {
-      print("\(hiddenWarning()) It goes off when they are gone.")
+      print(hiddenWindows().isEmpty ? "The AI display goes off when nobody touches the mouse or keyboard for three seconds." : "\(hiddenWarning()) It goes off when they are gone.")
       break
     }
     usleep(20_000)
