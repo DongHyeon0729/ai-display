@@ -1,0 +1,11 @@
+#!/bin/bash
+# Builds the tool when its source is newer than the last build, then runs it.
+here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+tool=$here/.build/ai-display
+if [ ! -x "$tool" ] || [ -n "$(find "$here/src" -newer "$tool")" ]; then
+  mkdir -p "$here/.build"
+  new=$(mktemp "$here/.build/new.XXXXXX")
+  swiftc -O -o "$new" -import-objc-header "$here/src/system.h" -F/System/Library/PrivateFrameworks -framework SkyLight "$here/src/main.swift" >&2 || { rm "$new"; exit 1; }
+  mv "$new" "$tool"
+fi
+exec "$tool" "$@"
