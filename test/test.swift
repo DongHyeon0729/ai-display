@@ -298,6 +298,7 @@ func agentInTextEdit() -> String? {
 }
 
 func agentInBrowser() -> String? {
+  run([tool, "browser"])
   let text = run(["ego-browser", "nodejs"], input: """
     const task = await createTaskSpace("ai-display test \(getpid())");
     const page = task.page("p1");

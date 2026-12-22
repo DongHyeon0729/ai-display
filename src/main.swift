@@ -9,6 +9,7 @@ let usage = """
   ai-display open [-a app | -b bundle-id] [file ...] [--args ...]   open an app, like the Mac's own `open`
   ai-display show <pid>   give the app to the owner: its windows go to the real display
   ai-display take <pid>   take it back: its windows go to the AI display
+  ai-display browser      get ego lite ready for ego-browser, without a window
   ai-display list         the apps on the AI display and their windows
   ai-display off          remove the AI display; open windows go to the real display
   """
@@ -618,9 +619,30 @@ func printApp(_ pid: pid_t, _ name: String, _ windows: [Window]) {
   for window in windows { print("  window \(window.id) \"\(window.title)\" \(Int(window.frame.width))x\(Int(window.frame.height))") }
 }
 
+/// Starts a closed ego lite without a window. `ego-browser` would start it with one, on the owner's screen and in front of everything.
+func startBrowser() {
+  func answers() -> Bool {
+    var port = mach_port_t(MACH_PORT_NULL)
+    return bootstrap_look_up(bootstrap_port, "com.citrolabs.ego.lite.ego-browser", &port) == KERN_SUCCESS
+  }
+  if answers() { return }
+  if InSandbox() { fail("run this outside the sandbox, like ego-browser itself") }
+  guard let app = findApp("ego lite") else { fail("there is no app ego lite") }
+  let configuration = NSWorkspace.OpenConfiguration()
+  configuration.activates = false
+  configuration.hides = true
+  // When ego lite is open after all, the new copy hands these arguments over to it and ends. So nothing appears then either.
+  configuration.createsNewApplicationInstance = true
+  configuration.arguments = ["--no-startup-window"]
+  NSWorkspace.shared.openApplication(at: app, configuration: configuration)
+  for _ in 0..<200 where !answers() { usleep(50_000) }
+  if !answers() { fail("ego lite does not answer 10 s after the start") }
+}
+
 let arguments = Array(CommandLine.arguments.dropFirst())
 switch arguments.first {
 case "open": open(Array(arguments.dropFirst()))
+case "browser": startBrowser()
 case "show", "take":
   guard arguments.count == 2, let pid = pid_t(arguments[1]), kill(pid, 0) == 0 else { fail(usage) }
   // An app that comes on top has the keyboard for a moment, and a key or a click of the owner right then could answer it. So `show` waits for a pause, a minute at most.
