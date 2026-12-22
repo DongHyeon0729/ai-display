@@ -50,6 +50,7 @@ static inline bool InSandbox(void) { return sandbox_check(getpid(), NULL, 0) != 
 int CGSMainConnectionID(void);
 CFArrayRef CGSCopyManagedDisplaySpaces(int connection);
 CFArrayRef CGSCopySpacesForWindows(int connection, int mask, CFArrayRef windows);
+CGError SLSWindowIsOrderedIn(int connection, CGWindowID window, bool *open);
 // Opens all windows of a process on one desktop, and moves the ones it already has. 0 ends that.
 CGError SLSProcessAssignToSpace(int connection, pid_t pid, uint64_t space);
 CGError _SLPSGetFrontProcess(ProcessSerialNumber *process);

@@ -71,11 +71,17 @@ private var aiDisplay: CGDirectDisplayID?
 /// The real display that the AI display touches: the leftmost one.
 func neighbor() -> CGRect? { realDisplays().map(CGDisplayBounds).min { ($0.minX, -$0.maxY) < ($1.minX, -$1.maxY) } }
 
+/// Whether a window is open, also on a desktop that no display shows now. A program can keep a window that it closed.
+func isOpen(_ window: CGWindowID) -> Bool {
+  var open = false
+  return SLSWindowIsOrderedIn(connection, window, &open) == .success && open
+}
+
 /// Programs hide windows outside every display, for example browsers that test web pages. When a display comes or goes, their own programs
 /// bring these windows onto the owner's screen, and no other program can put them back.
 func hiddenWindows() -> [Window] {
   let areas = displays().map(CGDisplayBounds)
-  return windows(.optionAll).filter { window in window.isOrdinary && !areas.contains { $0.intersects(window.frame) } && !desktops(of: window.id).isEmpty }
+  return windows(.optionAll).filter { window in window.isOrdinary && !areas.contains { $0.intersects(window.frame) } && isOpen(window.id) }
 }
 
 func hiddenWarning() -> String {
@@ -196,7 +202,7 @@ final class Keeper: NSObject {
       }
       return false
     }
-    require(soon { desktops(of: id) == [aiDesktop] }, "opens the windows of an app on the AI display")
+    require(soon { isOpen(id) && desktops(of: id) == [aiDesktop] }, "opens the windows of an app on the AI display")
     moveApp(me, to: ownerDesktop)
     require(soon { desktops(of: id) == [ownerDesktop] }, "moves a window to the owner's screen")
     window.close()
