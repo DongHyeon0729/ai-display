@@ -7,11 +7,12 @@ import os
 
 let usage = """
   ai-display open [-a app | -b bundle-id] [file ...] [--args ...]   open an app, like the Mac's own `open`
-  ai-display show <pid>   give the app to the owner: its windows go to the real display
-  ai-display take <pid>   take it back: its windows go to the AI display
-  ai-display browser      get ego lite ready for ego-browser, without a window
-  ai-display list         the apps on the AI display and their windows
-  ai-display off          remove the AI display; open windows go to the real display
+  ai-display show <pid>     give the app to the owner: its windows go to the real display
+  ai-display take <pid>     take it back: its windows go to the AI display
+  ai-display browser        get ego lite ready for ego-browser, without a window
+  ai-display show browser   put ego lite on the owner's screen, after task.handOff()
+  ai-display list           the apps on the AI display and their windows
+  ai-display off            remove the AI display; open windows go to the real display
   """
 
 let connection = CGSMainConnectionID()
@@ -69,6 +70,38 @@ func windows(_ which: CGWindowListOption) -> [Window] {
 /// Whether a window of this app is in front of all others on the owner's screens.
 func isOnTop(_ app: pid_t) -> Bool {
   windows(.optionOnScreenOnly).first { $0.isOnRealDisplay && ($0.layer == 0 || $0.pid == app && $0.isOrdinary) }?.pid == app
+}
+
+/// Gives the front and the keyboard to the window of this app that the owner works in. The order of the windows stays as it is.
+func giveFront(to app: pid_t) {
+  let window = windows(.optionOnScreenOnly).first { $0.pid == app && $0.layer == 0 }
+  BringToFront(app, window?.id ?? 0)
+}
+
+func isInView(_ app: pid_t) -> Bool {
+  windows(.optionOnScreenOnly).contains { $0.pid == app && $0.isOrdinary && $0.isOnRealDisplay }
+}
+
+/// Puts the windows of an app on top of the owner's screen, and leaves the keyboard in the app where the owner works. Answers what went wrong.
+/// The windows come on top only while the app has the front. They can go behind again some milliseconds later, so they have to stay there for a moment.
+func putOnTop(_ app: pid_t, returnTo ownerApp: pid_t) -> String {
+  // When its windows are on another desktop, macOS goes there. The app where the owner worked is out of sight then, so the keyboard stays with the windows.
+  let isElsewhere = !isInView(app)
+  for _ in 0..<3 {
+    BringToFront(app, 0)
+    let end = Date() + (isElsewhere ? 2 : 0.5), calm = isElsewhere ? 0.5 : 0.03
+    var lastBehind = Date()
+    while Date() < end && lastBehind.timeIntervalSinceNow > -calm {
+      if !isOnTop(app) { lastBehind = Date() }
+      usleep(1000)
+    }
+    if !isElsewhere {
+      giveFront(to: ownerApp)
+      usleep(50_000)
+    }
+    if isOnTop(app) { return "" }
+  }
+  return "macOS did not put its window on top of the owner's screen. Ask the owner to click its icon in the Dock"
 }
 
 /// Set before the AI display goes on, so `guardPointer` knows it from its first moment.
@@ -199,7 +232,7 @@ final class Keeper: NSObject {
     BringToFront(me, 0)
     usleep(30_000)
     let kept = FrontProcess() != me
-    if !kept { returnFront() }
+    if !kept { giveFront(to: ownerApp) }
     require(kept, "keeps an app from the front")
 
     SLSProcessAssignToSpace(connection, me, aiDesktop)
@@ -249,21 +282,7 @@ final class Keeper: NSObject {
     case "check": return problem(of: pid)
     case "show" where agents.contains(pid) || given.contains(pid):
       giveToOwner(pid)
-      // Its windows come on top only while it has the front. They can go behind again some milliseconds later, so they have to stay there for a moment.
-      // Then the keyboard goes back to where the owner works.
-      for _ in 0..<3 {
-        BringToFront(pid, 0)
-        let end = Date() + 0.5
-        var lastBehind = Date()
-        while Date() < end && lastBehind.timeIntervalSinceNow > -0.03 {
-          if !isOnTop(pid) { lastBehind = Date() }
-          usleep(1000)
-        }
-        returnFront()
-        usleep(50_000)
-        if isOnTop(pid) { return "" }
-      }
-      return "macOS did not put its window on top of the owner's screen. Ask the owner to click its icon in the Dock"
+      return putOnTop(pid, returnTo: ownerApp)
     case "take", "show": return "\(pid) is not an app that an agent opened"
     case "list": return agents.sorted().map(String.init).joined(separator: " ")
     case "on": (offAsked, lastUse) = (false, Date())
@@ -332,15 +351,9 @@ final class Keeper: NSObject {
       giveToOwner(front)
       BringToFront(front, 0)
     } else {
-      returnFront()
+      giveFront(to: ownerApp)
       tookFront.insert(app(of: front))
     }
-  }
-
-  /// Gives the front and the keyboard back to the window that the owner works in. The order of the windows stays as it is.
-  private func returnFront() {
-    let window = windows(.optionOnScreenOnly).first { $0.pid == ownerApp && $0.layer == 0 }
-    BringToFront(ownerApp, window?.id ?? 0)
   }
 
   /// Moves windows that are on the wrong display: one of the owner's that opened on the AI display, and one of an agent that its app put on a real display.
@@ -633,7 +646,6 @@ func startBrowser() {
   guard let app = findApp("ego lite") else { fail("there is no app ego lite") }
   let configuration = NSWorkspace.OpenConfiguration()
   configuration.activates = false
-  configuration.hides = true
   // When ego lite is open after all, the new copy hands these arguments over to it and ends. So nothing appears then either.
   configuration.createsNewApplicationInstance = true
   configuration.arguments = ["--no-startup-window"]
@@ -642,14 +654,48 @@ func startBrowser() {
   if !answers() { fail("ego lite does not answer 10 s after the start") }
 }
 
+/// Puts ego lite on top of the owner's screen. A page that an agent hands over waits in there, and `ego-browser` never brings it onto a screen by itself.
+func showBrowser() {
+  let ownerApp = FrontProcess()
+  func show(_ pid: pid_t) -> Never {
+    let problem = putOnTop(pid, returnTo: ownerApp)
+    if !problem.isEmpty { fail(problem) }
+    print("ego lite is on top of the owner's screen. Tell them to click the yellow number at the top right of its window when the page is not there yet.")
+    exit(0)
+  }
+  // Agents can have copies of their own open. The one that started first is the owner's, and macOS chooses it too.
+  let copies = NSRunningApplication.runningApplications(withBundleIdentifier: "com.citrolabs.ego.lite")
+  let browser = copies.min { $0.launchDate ?? .distantPast < $1.launchDate ?? .distantPast }
+  if let pid = browser?.processIdentifier, windows(.optionAll).contains(where: { $0.pid == pid && $0.isOrdinary && isOpen($0.id) }) { show(pid) }
+  // Without a window it gets what a click on its icon in the Dock sends. It opens a window then, and that shows the page.
+  guard let app = findApp("ego lite") else { fail("there is no app ego lite") }
+  let configuration = NSWorkspace.OpenConfiguration()
+  configuration.activates = false
+  NSWorkspace.shared.openApplication(at: app, configuration: configuration) { opened, error in
+    guard let pid = opened?.processIdentifier else { fail(error?.localizedDescription ?? "ego lite did not open") }
+    for _ in 0..<60 where !isInView(pid) { usleep(50_000) }
+    show(pid)
+  }
+  RunLoop.main.run()
+}
+
+/// Lets one agent at a time put something on top, because the keyboard goes back to the app that had it before.
+/// It also waits until the owner pauses, a minute at most: an app that comes on top has the keyboard for a moment, and a key or a click right then could answer it.
+func waitToShow() {
+  flock(Darwin.open(Bundle.main.executablePath! + ".show", O_RDWR | O_CREAT | O_CLOEXEC, 0o600), LOCK_EX)
+  for _ in 0..<600 where !ownerPauses() { usleep(100_000) }
+}
+
 let arguments = Array(CommandLine.arguments.dropFirst())
 switch arguments.first {
 case "open": open(Array(arguments.dropFirst()))
 case "browser": startBrowser()
+case "show" where arguments.last == "browser":
+  waitToShow()
+  showBrowser()
 case "show", "take":
   guard arguments.count == 2, let pid = pid_t(arguments[1]), kill(pid, 0) == 0 else { fail(usage) }
-  // An app that comes on top has the keyboard for a moment, and a key or a click of the owner right then could answer it. So `show` waits for a pause, a minute at most.
-  if arguments[0] == "show" { for _ in 0..<600 where !ownerPauses() { usleep(100_000) } }
+  if arguments[0] == "show" { waitToShow() }
   guard let problem = ask(arguments) else { fail("the AI display is off") }
   if !problem.isEmpty { fail(problem) }
 case "list":
