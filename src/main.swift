@@ -247,15 +247,19 @@ final class Keeper: NSObject {
       giveToOwner(pid)
       // Its windows come on top only while it has the front. They can go behind again some milliseconds later, so they have to stay there for a moment.
       // Then the keyboard goes back to where the owner works.
-      let end = Date() + 0.5
-      var lastBehind = Date()
-      while Date() < end && lastBehind.timeIntervalSinceNow > -0.03 {
-        if !isOnTop(pid) { lastBehind = Date() }
-        usleep(1000)
+      for _ in 0..<3 {
+        BringToFront(pid, 0)
+        let end = Date() + 0.5
+        var lastBehind = Date()
+        while Date() < end && lastBehind.timeIntervalSinceNow > -0.03 {
+          if !isOnTop(pid) { lastBehind = Date() }
+          usleep(1000)
+        }
+        returnFront()
+        usleep(50_000)
+        if isOnTop(pid) { return "" }
       }
-      returnFront()
-      usleep(50_000)
-      if !isOnTop(pid) { return "macOS did not put its window on top of the owner's screen. Ask the owner to click its icon in the Dock" }
+      return "macOS did not put its window on top of the owner's screen. Ask the owner to click its icon in the Dock"
     case "take", "show": return "\(pid) is not an app that an agent opened"
     case "list": return agents.sorted().map(String.init).joined(separator: " ")
     case "on": (offAsked, lastUse) = (false, Date())
@@ -306,7 +310,6 @@ final class Keeper: NSObject {
       moveApp(pid, to: ownerDesktop)
       allowFront(pid, true)
     }
-    BringToFront(front, 0)
   }
 
   @objc private func appStarted(_ note: Notification) {
@@ -323,6 +326,7 @@ final class Keeper: NSObject {
     }
     if ownerAsked.timeIntervalSinceNow > -1 {
       giveToOwner(front)
+      BringToFront(front, 0)
     } else {
       returnFront()
       tookFront.insert(app(of: front))
