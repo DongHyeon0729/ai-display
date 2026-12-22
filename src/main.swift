@@ -433,7 +433,7 @@ func guardPointer() {
       roundsAway = 0
     }
     let pressed = ownerIsPressing()
-    if pressed != wasPressed { DispatchQueue.main.async { keeper.ownerPressed() } }
+    if pressed != wasPressed { DispatchQueue.main.async { keeper?.ownerPressed() } }
     wasPressed = pressed
     usleep(CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyInput) < 1 ? 3000 : 30_000)
   }
