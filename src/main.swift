@@ -229,7 +229,8 @@ final class Keeper: NSObject {
     var change: CGDisplayConfigRef?
     CGBeginDisplayConfiguration(&change)
     CGConfigureDisplayOrigin(change, display.displayID, Int32(place.x), Int32(place.y))
-    CGCompleteDisplayConfiguration(change, .forAppOnly)
+    // Until the owner logs out, so that the next AI display comes up in this place at once, and this one stays in it until it is gone.
+    CGCompleteDisplayConfiguration(change, .forSession)
     refusedPlace = CGDisplayBounds(display.displayID).origin == place ? nil : place
   }
 
