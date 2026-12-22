@@ -687,6 +687,8 @@ func waitToShow() {
 }
 
 let arguments = Array(CommandLine.arguments.dropFirst())
+// Some agents run in a sandbox without a way to the screen. `list` and `off` would answer something wrong there.
+if connection == 0 { fail("the screen is out of reach from this sandbox. Run the command outside the sandbox.") }
 switch arguments.first {
 case "open": open(Array(arguments.dropFirst()))
 case "browser": startBrowser()
