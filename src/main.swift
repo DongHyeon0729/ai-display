@@ -131,6 +131,10 @@ final class Keeper: NSObject {
     let center = NSWorkspace.shared.notificationCenter
     center.addObserver(self, selector: #selector(appStarted), name: NSWorkspace.didLaunchApplicationNotification, object: nil)
     center.addObserver(self, selector: #selector(frontChanged), name: NSWorkspace.didActivateApplicationNotification, object: nil)
+    // Alone, the AI display would become the main display and could keep a closed Mac awake. So it goes off when the Mac goes to sleep, and `place`
+    // turns it off when the last real display goes away.
+    center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: nil) { _ in exit(0) }
+    CGDisplayRegisterReconfigurationCallback({ _, change, _ in if !change.contains(.beginConfigurationFlag) { keeper?.place() } }, nil)
     Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in self.look() }
   }
 
@@ -141,6 +145,7 @@ final class Keeper: NSObject {
   }
 
   private func addDisplay() {
+    if neighbor() == nil { fail("no screen of the owner is on") }
     let patience = Date() + 60
     while !nothingIsHidden() {
       if patience < Date() { fail("\(hiddenWarning()) Try again later.") }
@@ -211,7 +216,7 @@ final class Keeper: NSObject {
 
   /// Keeps the display in its place when the real displays change. Without a real display it goes off.
   /// It touches only the bottom left corner of its neighbor. macOS allows no gap between displays, and this is the one corner where macOS puts nothing to click.
-  private func place() {
+  func place() {
     guard let display else { return }
     guard let real = neighbor() else { exit(0) }
     let now = CGDisplayBounds(display.displayID), place = CGPoint(x: real.minX - now.width, y: real.maxY)
