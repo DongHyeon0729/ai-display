@@ -65,6 +65,11 @@ func windows(_ which: CGWindowListOption) -> [Window] {
   }
 }
 
+/// Whether a window of this app is in front of all others on the owner's screens.
+func isOnTop(_ app: pid_t) -> Bool {
+  windows(.optionOnScreenOnly).first { $0.isOnRealDisplay && ($0.layer == 0 || $0.pid == app && $0.isOrdinary) }?.pid == app
+}
+
 /// Set before the AI display goes on, so `guardPointer` knows it from its first moment.
 private var aiDisplay: CGDirectDisplayID?
 
@@ -239,11 +244,17 @@ final class Keeper: NSObject {
     case "check": return problem(of: pid)
     case "show" where agents.contains(pid) || given.contains(pid):
       giveToOwner(pid)
-      // Its windows come on top only while it has the front, which takes about 25 ms. Then the keyboard goes back to where the owner works,
-      // so what they type cannot answer it.
-      let end = Date() + 0.3
-      while Date() < end, windows(.optionOnScreenOnly).first(where: { $0.pid == pid && $0.isOrdinary || $0.pid == ownerApp && $0.layer == 0 })?.pid != pid { usleep(1000) }
+      // Its windows come on top only while it has the front. They can go behind again some milliseconds later, so they have to stay there for a moment.
+      // Then the keyboard goes back to where the owner works.
+      let end = Date() + 0.5
+      var lastBehind = Date()
+      while Date() < end && lastBehind.timeIntervalSinceNow > -0.03 {
+        if !isOnTop(pid) { lastBehind = Date() }
+        usleep(1000)
+      }
       returnFront()
+      usleep(50_000)
+      if !isOnTop(pid) { return "macOS did not put its window on top of the owner's screen. Ask the owner to click its icon in the Dock" }
     case "take", "show": return "\(pid) is not an app that an agent opened"
     case "list": return agents.sorted().map(String.init).joined(separator: " ")
     case "on": (offAsked, lastUse) = (false, Date())
@@ -600,6 +611,10 @@ switch arguments.first {
 case "open": open(Array(arguments.dropFirst()))
 case "show", "take":
   guard arguments.count == 2, let pid = pid_t(arguments[1]), kill(pid, 0) == 0 else { fail(usage) }
+  // An app that comes on top has the keyboard for a moment, and a key that the owner types right then could answer it. So `show` waits for a pause, 10 s at most.
+  if arguments[0] == "show" {
+    for _ in 0..<100 where CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) < 1 { usleep(100_000) }
+  }
   guard let problem = ask(arguments) else { fail("the AI display is off") }
   if !problem.isEmpty { fail(problem) }
 case "list":
