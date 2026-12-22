@@ -46,7 +46,7 @@ func desktop(of display: CGDirectDisplayID) -> UInt64? {
 func desktops(of window: CGWindowID) -> [UInt64] { CGSCopySpacesForWindows(connection, 7, [window] as CFArray)?.takeRetainedValue() as? [UInt64] ?? [] }
 
 struct Window {
-  let id: CGWindowID, pid: pid_t, app: String, title: String, layer: Int, frame: CGRect
+  let id: CGWindowID, pid: pid_t, app: String, title: String, layer: Int, frame: CGRect, isTransparent: Bool
   /// A window of an app or a permission prompt. The menu bar, the Dock and open menus have higher layers.
   var isOrdinary: Bool { (0..<20).contains(layer) }
   var middle: CGPoint { CGPoint(x: frame.midX, y: frame.midY) }
@@ -62,7 +62,7 @@ func windows(_ which: CGWindowListOption) -> [Window] {
     else { return nil }
     return Window(
       id: id, pid: pid, app: info[kCGWindowOwnerName as String] as? String ?? "", title: info[kCGWindowName as String] as? String ?? "",
-      layer: info[kCGWindowLayer as String] as? Int ?? 0, frame: frame)
+      layer: info[kCGWindowLayer as String] as? Int ?? 0, frame: frame, isTransparent: info[kCGWindowAlpha as String] as? Double == 0)
   }
 }
 
@@ -84,10 +84,13 @@ func isOpen(_ window: CGWindowID) -> Bool {
 }
 
 /// Programs hide windows outside every display, for example browsers that test web pages. When a display comes or goes, their own programs
-/// bring these windows onto the owner's screen, and no other program can put them back.
+/// bring these windows onto the owner's screen, and no other program can put them back. Transparent ones do not count: an app in full screen keeps its
+/// title bar there.
 func hiddenWindows() -> [Window] {
   let areas = displays().map(CGDisplayBounds)
-  return windows(.optionAll).filter { window in window.isOrdinary && !areas.contains { $0.intersects(window.frame) } && isOpen(window.id) }
+  return windows(.optionAll).filter { window in
+    window.isOrdinary && !window.isTransparent && !areas.contains { $0.intersects(window.frame) } && isOpen(window.id)
+  }
 }
 
 func hiddenWarning() -> String {

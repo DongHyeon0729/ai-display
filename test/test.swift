@@ -26,6 +26,7 @@ final class TestApp: NSObject, NSApplicationDelegate {
     [field, button].forEach(window.contentView!.addSubview)
     let words = CommandLine.arguments
     if words.contains("transparent") { window.alphaValue = 0 }
+    if words.contains("faint") { window.alphaValue = 0.01 }
     if let i = words.firstIndex(of: "at") {
       // macOS puts a window with a title bar on a display when it opens outside all of them. This one stays where it is, like the windows of hidden browsers.
       window.styleMask = .borderless
@@ -230,11 +231,11 @@ func open(_ arguments: String...) -> pid_t {
   return pid
 }
 
-/// Opens a transparent window without the tool, the way a program of the owner does.
-func ownersWindow(at x: Int, _ y: Int) -> pid_t {
+/// Opens a window that nobody can see without the tool, the way a program of the owner does.
+func ownersWindow(_ look: String = "transparent", at x: Int, _ y: Int) -> pid_t {
   let process = Process()
   process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
-  process.arguments = ["window", "transparent", "at", "\(x)", "\(y)"]
+  process.arguments = ["window", look, "at", "\(x)", "\(y)"]
   try! process.run()
   started.append(process.processIdentifier)
   return process.processIdentifier
@@ -379,7 +380,7 @@ func compare(_ now: (displays: [String], windows: [Int: CGRect])) -> (Bool, Stri
 
 /// Hides a window outside every display, like the browsers that test web pages. A display that comes or goes would bring it onto the real one.
 func hideWindow() -> pid_t {
-  let pid = ownersWindow(at: -9000, -9000)
+  let pid = ownersWindow("faint", at: -9000, -9000)
   _ = wait(5) { windows(.optionAll).contains { $0.pid == pid && $0.frame.minX == -9000 } }
   return pid
 }
@@ -402,6 +403,8 @@ func hiddenWindow(_ waited: Bool, _ shown: Double) -> String {
 }
 
 var problems: [String] = [], waitedToStart = false
+// An app in full screen keeps its title bar above the screen, transparent. That must not stop the AI display.
+_ = ownersWindow(at: 0, -200)
 let watch = Watch(), hiddenAtStart = hideWindow()
 let shownAtStart = longestOnReal(hiddenAtStart) {
   DispatchQueue.concurrentPerform(iterations: 5) { i in
