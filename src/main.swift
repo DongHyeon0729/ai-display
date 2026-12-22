@@ -3,6 +3,7 @@
 // One rule decides where a window belongs. An app that an agent opened is the agent's until the owner takes it,
 // and its windows live on the AI display. Every other window lives on the real display.
 import Cocoa
+import os
 
 let usage = """
   ai-display open [-a app | -b bundle-id] [file ...] [--args ...]   open an app, like the Mac's own `open`
@@ -14,8 +15,6 @@ let usage = """
 
 let connection = CGSMainConnectionID()
 let vendor: UInt32 = 0xA1D1
-/// Larger than the owner's screen. Apps open where they were last on that screen, so their windows stay clear of the corner that both screens share.
-let size = (width: UInt32(2560), height: UInt32(1440))
 let service = "local.ai-display" as CFString
 
 func fail(_ message: String) -> Never {
@@ -33,17 +32,24 @@ func displays() -> [CGDirectDisplayID] {
 
 func realDisplays() -> [CGDirectDisplayID] { displays().filter { CGDisplayVendorNumber($0) != vendor } }
 
-/// The desktop (space) that a display shows now.
+/// The desktop (space) that a display shows now, or its first one while a full screen app covers it.
 func desktop(of display: CGDirectDisplayID) -> UInt64? {
   guard let uuid = CGDisplayCreateUUIDFromDisplayID(display)?.takeRetainedValue() else { return nil }
   let name = CFUUIDCreateString(nil, uuid) as String
   let all = CGSCopyManagedDisplaySpaces(connection).takeRetainedValue() as? [[String: Any]] ?? []
-  let mine = all.first { $0["Display Identifier"] as? String == name }
-  return (mine?["Current Space"] as? [String: Any])?["id64"] as? UInt64
+  guard let mine = all.first(where: { $0["Display Identifier"] as? String == name }) else { return nil }
+  let spaces = [mine["Current Space"] as? [String: Any] ?? [:]] + (mine["Spaces"] as? [[String: Any]] ?? [])
+  return spaces.first { $0["type"] as? Int == 0 }?["id64"] as? UInt64
 }
+
+func desktops(of window: CGWindowID) -> [UInt64] { CGSCopySpacesForWindows(connection, 7, [window] as CFArray)?.takeRetainedValue() as? [UInt64] ?? [] }
 
 struct Window {
   let id: CGWindowID, pid: pid_t, app: String, title: String, layer: Int, frame: CGRect
+  /// A window of an app or a permission prompt. The menu bar, the Dock and open menus have higher layers.
+  var isOrdinary: Bool { (0..<20).contains(layer) }
+  var middle: CGPoint { CGPoint(x: frame.midX, y: frame.midY) }
+  var isOnRealDisplay: Bool { realDisplays().contains { CGDisplayBounds($0).contains(middle) } }
 }
 
 func windows(_ which: CGWindowListOption) -> [Window] {
@@ -59,62 +65,47 @@ func windows(_ which: CGWindowListOption) -> [Window] {
   }
 }
 
-/// Set before the AI display goes on, so the guard knows it from its first moment.
+/// Set before the AI display goes on, so `guardPointer` knows it from its first moment.
 private var aiDisplay: CGDirectDisplayID?
 
 /// The real display that the AI display touches: the leftmost one.
 func neighbor() -> CGRect? { realDisplays().map(CGDisplayBounds).min { ($0.minX, -$0.maxY) < ($1.minX, -$1.maxY) } }
 
-/// Where the AI display goes: it touches only the bottom left corner of its neighbor. macOS allows no gap between displays,
-/// and this is the one corner where macOS puts nothing to click.
-func aiArea() -> CGRect? {
-  guard let real = neighbor() else { return nil }
-  return CGRect(x: real.minX - CGFloat(size.width), y: real.maxY, width: CGFloat(size.width), height: CGFloat(size.height))
-}
-
-// MARK: Windows that other programs hide outside every display
-
+/// Programs hide windows outside every display, for example browsers that test web pages. When a display comes or goes, their own programs
+/// bring these windows onto the owner's screen, and no other program can put them back.
 func hiddenWindows() -> [Window] {
-  let areas = realDisplays().map(CGDisplayBounds) + [aiArea() ?? .null]
-  return windows(.optionAll).filter { window in
-    let desktops = CGSCopySpacesForWindows(connection, 7, [window.id] as CFArray)?.takeRetainedValue() as? [UInt64] ?? []
-    return !desktops.isEmpty && !areas.contains { $0.intersects(window.frame) }
-  }
+  let areas = displays().map(CGDisplayBounds)
+  return windows(.optionAll).filter { window in window.isOrdinary && !areas.contains { $0.intersects(window.frame) } && !desktops(of: window.id).isEmpty }
 }
 
-/// macOS pulls hidden windows onto a screen when a display comes or goes. This puts them back for as long as that takes.
-func keepHidden(_ hidden: [Window]) {
-  let end = Date() + 3
-  while !hidden.isEmpty && Date() < end {
-    for window in hidden {
-      var now = CGRect.zero, origin = window.frame.origin
-      if SLSGetWindowBounds(connection, window.id, &now) == .success && now.origin != origin { SLSMoveWindow(connection, window.id, &origin) }
-    }
-    usleep(1000)
-  }
+func hiddenWarning() -> String {
+  let names = Set(hiddenWindows().map(\.app)).sorted().joined(separator: ", ")
+  return "\(names.isEmpty ? "Another program" : names) hides windows outside the screens now, and they would come onto the owner's screen when the AI display comes or goes."
 }
 
-func move(_ window: Window, toMiddleOf screen: CGRect, step: Int) {
-  var origin = CGPoint(
-    x: max(screen.minX, screen.midX - window.frame.width / 2) + CGFloat(step * 30),
-    y: max(screen.minY + 30, screen.midY - window.frame.height / 2) + CGFloat(step * 30))
-  SLSMoveWindow(connection, window.id, &origin)
-}
-
-// MARK: The keeper, one background process that holds the display and knows which apps are the agents'
+// MARK: The keeper, one background process that holds the display and knows which apps are the agents'.
+// When it ends, in whatever way, macOS removes the display, and its helper `afterwards` does the rest.
 
 final class Keeper: NSObject {
   private var agents: Set<pid_t> = []
   /// Apps that an agent gave to the owner. Only these can be taken back.
   private var given: Set<pid_t> = []
-  /// Apps that may not come to the front yet, and until when.
-  private var starting: [pid_t: Date] = [:]
+  /// Agents' apps that came to the front although they are kept from it.
+  private var tookFront: Set<pid_t> = []
   private var ownerApp = FrontProcess()
+  /// When the owner last pressed something that can bring an app to the front.
+  private var ownerAsked = Date.distantPast
   private var lastUse = Date()
   private var display: CGVirtualDisplay?
+  private var lastRounds = 0, looksWithoutGuard = 0
   /// A place that macOS did not accept. Asking again and again would make the real screen flicker.
-  private var refusedArea: CGRect?
+  private var refusedPlace: CGPoint?
+  private var offAsked = false, lastHidden = Date()
   private let afterwards = Pipe()
+  /// Every app that was bound to the AI display. The helper gets the list each time that it grows.
+  private var bound: Set<pid_t> = [] {
+    didSet { if bound != oldValue { afterwards.fileHandleForWriting.write(Data((bound.map(String.init).joined(separator: " ") + "\n").utf8)) } }
+  }
 
   override init() {
     super.init()
@@ -123,26 +114,40 @@ final class Keeper: NSObject {
     helper.arguments = ["afterwards"]
     helper.standardInput = afterwards
     do { try helper.run() } catch { fail("cannot start the helper: \(error.localizedDescription)") }
-    // The guard starts before the display and ends with the same process, so the display never exists without it.
-    let pointerGuard = Thread { guardPointer() }
-    pointerGuard.qualityOfService = .userInteractive
-    pointerGuard.start()
+    // The guards start before the display and end with the same process, so the display never exists without them.
+    for work in [guardPointer, guardFront] {
+      let thread = Thread(block: work)
+      thread.qualityOfService = .userInteractive
+      thread.start()
+    }
     addDisplay()
+    tryCalls()
     let center = NSWorkspace.shared.notificationCenter
     center.addObserver(self, selector: #selector(appStarted), name: NSWorkspace.didLaunchApplicationNotification, object: nil)
     center.addObserver(self, selector: #selector(frontChanged), name: NSWorkspace.didActivateApplicationNotification, object: nil)
     Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in self.look() }
   }
 
+  /// Whether no program has hidden a window for a second. A browser that runs one test after the other hides the next window sooner than that.
+  private func nothingIsHidden() -> Bool {
+    if !hiddenWindows().isEmpty { lastHidden = Date() }
+    return lastHidden.timeIntervalSinceNow < -1
+  }
+
   private func addDisplay() {
-    let hidden = hiddenWindows()
-    Thread { keepHidden(hidden) }.start()
+    let patience = Date() + 60
+    while !nothingIsHidden() {
+      if patience < Date() { fail("\(hiddenWarning()) Try again later.") }
+      usleep(50_000)
+    }
+    // The same size as the owner's screen, so that every window fits on both. macOS remembers the settings of a display by its serial number.
+    let size = CGDisplayBounds(CGMainDisplayID()).size, (width, height) = (UInt32(size.width), UInt32(size.height)), millimeters = 25.4 / 96
     let descriptor = CGVirtualDisplayDescriptor()
     descriptor.setDispatchQueue(.main)
     descriptor.name = "AI 작업 화면"
-    (descriptor.maxPixelsWide, descriptor.maxPixelsHigh) = size
-    descriptor.sizeInMillimeters = CGSize(width: 677, height: 381)
-    (descriptor.vendorID, descriptor.productID, descriptor.serialNum) = (vendor, 1, 1)
+    (descriptor.maxPixelsWide, descriptor.maxPixelsHigh) = (width, height)
+    descriptor.sizeInMillimeters = CGSize(width: size.width * millimeters, height: size.height * millimeters)
+    (descriptor.vendorID, descriptor.productID, descriptor.serialNum) = (vendor, 1, width << 16 | height)
     descriptor.redPrimary = CGPoint(x: 0.6797, y: 0.3203)
     descriptor.greenPrimary = CGPoint(x: 0.2559, y: 0.6983)
     descriptor.bluePrimary = CGPoint(x: 0.1494, y: 0.0557)
@@ -150,7 +155,7 @@ final class Keeper: NSObject {
     guard let display = CGVirtualDisplay(descriptor: descriptor) else { fail("macOS refused to create the display") }
     aiDisplay = display.displayID
     let settings = CGVirtualDisplaySettings()
-    settings.modes = [CGVirtualDisplayMode(width: size.width, height: size.height, refreshRate: 60)]
+    settings.modes = [CGVirtualDisplayMode(width: width, height: height, refreshRate: 60)]
     guard display.apply(settings) else { fail("macOS refused to create the display") }
     self.display = display
     let end = Date() + 5
@@ -161,128 +166,257 @@ final class Keeper: NSObject {
     place()
   }
 
-  /// Keeps the display in its place when the real displays change. Without a real display it goes off.
-  private func place() {
-    guard let display else { return }
-    guard let area = aiArea() else { removeDisplay() }
-    if CGDisplayBounds(display.displayID).origin == area.origin || area == refusedArea { return }
-    var change: CGDisplayConfigRef?
-    CGBeginDisplayConfiguration(&change)
-    CGConfigureDisplayOrigin(change, display.displayID, Int32(area.minX), Int32(area.minY))
-    CGCompleteDisplayConfiguration(change, .forAppOnly)
-    refusedArea = CGDisplayBounds(display.displayID).origin == area.origin ? nil : area
+  /// Tries the calls that Apple does not publish on this process and a transparent window of its own. A macOS update can take away what a call does,
+  /// and then the next window of an agent would open on the owner's screen.
+  private func tryCalls() {
+    func require(_ works: Bool, _ what: String) { if !works { fail("this macOS no longer \(what), so nothing was opened. See README.md.") } }
+    guard let display, let aiDesktop = desktop(of: display.displayID), let ownerDesktop = desktop(of: CGMainDisplayID()) else { fail("a display has no desktop") }
+    require(CGEvent(source: nil) != nil, "tells where the pointer is")
+
+    let me = getpid()
+    NSApplication.shared.setActivationPolicy(.accessory)
+    keepFromFront(me)
+    BringToFront(me, 0)
+    usleep(30_000)
+    let kept = FrontProcess() != me
+    if !kept { returnFront() }
+    require(kept, "keeps an app from the front")
+
+    SLSProcessAssignToSpace(connection, me, aiDesktop)
+    let window = NSWindow(contentRect: CGRect(x: 100, y: 100, width: 50, height: 50), styleMask: .borderless, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.alphaValue = 0
+    window.orderFrontRegardless()
+    let id = CGWindowID(window.windowNumber)
+    func soon(_ works: () -> Bool) -> Bool {
+      for _ in 0..<400 {
+        if works() { return true }
+        RunLoop.main.run(until: Date() + 0.001)
+        usleep(5000)
+      }
+      return false
+    }
+    require(soon { desktops(of: id) == [aiDesktop] }, "opens the windows of an app on the AI display")
+    moveApp(me, to: ownerDesktop)
+    require(soon { desktops(of: id) == [ownerDesktop] }, "moves a window to the owner's screen")
+    window.close()
+    NSApplication.shared.setActivationPolicy(.prohibited)
   }
 
-  func removeDisplay() -> Never {
-    let hidden = hiddenWindows()
-    Thread { keepHidden(hidden) }.start()
-    display = nil
-    for _ in 0..<200 where displays().count > realDisplays().count { usleep(10_000) }
-    exit(0)
+  /// Keeps the display in its place when the real displays change. Without a real display it goes off.
+  /// It touches only the bottom left corner of its neighbor. macOS allows no gap between displays, and this is the one corner where macOS puts nothing to click.
+  private func place() {
+    guard let display else { return }
+    guard let real = neighbor() else { exit(0) }
+    let now = CGDisplayBounds(display.displayID), place = CGPoint(x: real.minX - now.width, y: real.maxY)
+    if now.origin == place || place == refusedPlace { return }
+    var change: CGDisplayConfigRef?
+    CGBeginDisplayConfiguration(&change)
+    CGConfigureDisplayOrigin(change, display.displayID, Int32(place.x), Int32(place.y))
+    CGCompleteDisplayConfiguration(change, .forAppOnly)
+    refusedPlace = CGDisplayBounds(display.displayID).origin == place ? nil : place
   }
+
+  private func turnOff() { (offAsked, lastHidden) = (true, Date()) }
 
   /// Answers a command. An empty answer means it is done.
   func answer(_ request: [String]) -> String {
     let pid = request.count > 1 ? pid_t(request[1]) ?? 0 : 0
     switch request[0] {
-    case "claim": claim(pid)
-    case "take" where given.contains(pid): claim(pid)
+    case "claim": return claim(pid)
+    case "take" where given.contains(pid): return claim(pid)
+    case "check": return problem(of: pid)
     case "show" where agents.contains(pid) || given.contains(pid):
       giveToOwner(pid)
-      // The window is in front now, but the keyboard stays with the owner's app, so what the owner types cannot answer it.
-      BringToFront(ownerApp, 0, false)
+      // Its windows come on top only while it has the front, which takes about 25 ms. Then the keyboard goes back to where the owner works,
+      // so what they type cannot answer it.
+      let end = Date() + 0.3
+      while Date() < end, windows(.optionOnScreenOnly).first(where: { $0.pid == pid && $0.isOrdinary || $0.pid == ownerApp && $0.layer == 0 })?.pid != pid { usleep(1000) }
+      returnFront()
     case "take", "show": return "\(pid) is not an app that an agent opened"
     case "list": return agents.sorted().map(String.init).joined(separator: " ")
-    case "off": DispatchQueue.main.async { self.removeDisplay() }
+    case "on": (offAsked, lastUse) = (false, Date())
+    case "off": turnOff()
     default: break
     }
     return ""
   }
 
-  private func claim(_ pid: pid_t) {
-    guard let display, let desktop = desktop(of: display.displayID) else { return }
-    afterwards.fileHandleForWriting.write(Data("\(pid)\n".utf8))
+  /// Binds an app to the AI display and keeps it from the front. Answers what went wrong, like `answer`.
+  private func claim(_ pid: pid_t) -> String {
+    guard let display, let desktop = desktop(of: display.displayID) else { return "the AI display has no desktop" }
+    bound.insert(pid)
     agents.insert(pid)
     given.remove(pid)
-    SLSProcessAssignToSpace(connection, pid, desktop)
-    // Chromium apps bring themselves to the front when they start. macOS refuses that to an app that is not ready yet,
-    // once the owner has used the Mac after the app was started. So these two items say: not ready, started long ago.
-    SetRecord(pid, _kLSLaunchEventRecordTimeKey, 1 as CFNumber)
-    SetRecord(pid, _kLSApplicationHasSignalledItIsReadyKey, kCFBooleanFalse)
-    starting[pid] = Date() + 30
+    tookFront.remove(pid)
+    starting.withLock { $0[pid] = Date() }
+    if SLSProcessAssignToSpace(connection, pid, desktop) != .success { return "macOS did not bind it to the AI display" }
+    return keepFromFront(pid) ? "" : "macOS did not keep it from the front"
   }
 
-  private func isAgents(_ pid: pid_t) -> Bool { agents.contains(responsibility_get_pid_responsible_for_pid(pid)) }
+  /// What went wrong with an app that an agent opened and the owner did not take.
+  private func problem(of pid: pid_t) -> String {
+    if !agents.contains(pid) { return "" }
+    if tookFront.contains(pid) { return "it came to the front by itself" }
+    let isOnRealDisplay = windows(.optionOnScreenOnly).contains { $0.pid == pid && $0.isOrdinary && $0.isOnRealDisplay }
+    return isOnRealDisplay ? "its window opened on the owner's screen" : ""
+  }
 
-  private func giveToOwner(_ pid: pid_t) {
-    guard let display, let ownerDesktop = desktop(of: CGMainDisplayID()) else { return }
-    agents.remove(pid)
-    given.insert(pid)
-    starting[pid] = nil
-    let screen = CGDisplayBounds(CGMainDisplayID()), area = CGDisplayBounds(display.displayID)
-    let mine = windows(.optionAll).filter { $0.pid == pid && area.intersects($0.frame) }
-    SLSProcessAssignToSpace(connection, pid, ownerDesktop)
-    for (n, window) in mine.enumerated() { move(window, toMiddleOf: screen, step: n) }
-    releaseApp(pid)
-    BringToFront(pid, mine.first?.id ?? 0, true)
+  /// The owner clicked, or pressed Command or Return. In the Dock, the app switcher, Spotlight and the Finder that can ask for an app,
+  /// so for a second the agents' apps may come to the front.
+  func ownerPressed() {
+    let places = ["com.apple.dock", "com.apple.Spotlight"].flatMap(NSRunningApplication.runningApplications(withBundleIdentifier:)).map(\.processIdentifier)
+    let inFinder = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.finder"
+    guard inFinder || windows(.optionOnScreenOnly).contains(where: { places.contains($0.pid) }) else { return }
+    ownerAsked = Date()
+    for pid in agents { allowFront(pid, true) }
+  }
+
+  private func isAgents(_ pid: pid_t) -> Bool { agents.contains(app(of: pid)) }
+
+  private func giveToOwner(_ front: pid_t) {
+    guard let ownerDesktop = desktop(of: CGMainDisplayID()) else { return }
+    for pid in agents where app(of: pid) == app(of: front) {
+      agents.remove(pid)
+      given.insert(pid)
+      starting.withLock { $0[pid] = nil }
+      moveApp(pid, to: ownerDesktop)
+      allowFront(pid, true)
+    }
+    BringToFront(front, 0)
   }
 
   @objc private func appStarted(_ note: Notification) {
     guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-    if isAgents(app.processIdentifier) { claim(app.processIdentifier) }
+    if isAgents(app.processIdentifier) { _ = claim(app.processIdentifier) }
   }
 
-  /// Only the owner may bring an agents' app to the front, and that makes it the owner's. Otherwise the owner's app gets the front back.
+  /// An agents' app came to the front. If the owner asked for it, it is theirs now. If it did that by itself, the owner's app gets the front back.
   @objc private func frontChanged() {
     let front = FrontProcess()
-    if !isAgents(front) { ownerApp = front } else if ownerActed() { giveToOwner(front) } else { BringToFront(ownerApp, 0, false) }
+    if !isAgents(front) {
+      ownerApp = front
+      return
+    }
+    if ownerAsked.timeIntervalSinceNow > -1 {
+      giveToOwner(front)
+    } else {
+      returnFront()
+      tookFront.insert(app(of: front))
+    }
   }
 
-  /// A click by hand within the last second, or the Command or Return key. Agents' clicks and keys do not count: they never pass the hardware.
-  private func ownerActed() -> Bool {
-    let clicks: [CGEventType] = [.leftMouseDown, .leftMouseUp]
-    return clicks.contains { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) < 1 } || ownerKey.timeIntervalSinceNow > -1
+  /// Gives the front and the keyboard back to the window that the owner works in. The order of the windows stays as it is.
+  private func returnFront() {
+    let window = windows(.optionOnScreenOnly).first { $0.pid == ownerApp && $0.layer == 0 }
+    BringToFront(ownerApp, window?.id ?? 0)
+  }
+
+  /// Moves windows that are on the wrong display: one of the owner's that opened on the AI display, and one of an agent that its app put on a real display.
+  private func putBackWindows() {
+    guard let display, let aiDesktop = desktop(of: display.displayID), let ownerDesktop = desktop(of: CGMainDisplayID()) else { return }
+    let area = CGDisplayBounds(display.displayID), passwordLayer = 1000
+    for window in windows(.optionOnScreenOnly) where window.isOrdinary || window.layer == passwordLayer {
+      if area.contains(window.middle) && !isAgents(window.pid) {
+        moveApp(window.pid, to: ownerDesktop)
+      } else if window.isOnRealDisplay && agents.contains(window.pid) {
+        SLSProcessAssignToSpace(connection, window.pid, aiDesktop)
+      }
+    }
   }
 
   private func look() {
+    let rounds = guardRounds.withLock { $0 }
+    looksWithoutGuard = rounds == lastRounds ? looksWithoutGuard + 1 : 0
+    lastRounds = rounds
+    if looksWithoutGuard > 12 { fail("the pointer guard stopped, so the AI display went off") }
     place()
     agents = agents.filter { kill($0, 0) == 0 }
+    given = given.filter { kill($0, 0) == 0 }
+    if ownerIsPressing() { ownerPressed() }
     for pid in agents {
       // An app that wants attention makes its Dock icon jump on the owner's screen until somebody answers it.
       SetRecord(pid, _kLSApplicationDesiresAttentionKey, kCFBooleanFalse)
-      if let end = starting[pid], end < Date() {
-        starting[pid] = nil
-        SetRecord(pid, _kLSApplicationHasSignalledItIsReadyKey, kCFBooleanTrue)
-      }
+      if ownerAsked.timeIntervalSinceNow < -1 { allowFront(pid, false) }
     }
-    let area = CGDisplayBounds(display!.displayID)
-    for window in windows(.optionOnScreenOnly) where area.contains(CGPoint(x: window.frame.midX, y: window.frame.midY)) {
-      // Layers below 20 are ordinary windows and permission prompts, 1000 is the password window. The rest is the display's own menu bar and Dock.
-      let ordinary = (0..<20).contains(window.layer) || window.layer == 1000
-      if ordinary && !isAgents(window.pid) { move(window, toMiddleOf: CGDisplayBounds(CGMainDisplayID()), step: 0) }
-    }
-    if !agents.isEmpty { lastUse = Date() } else if lastUse.timeIntervalSinceNow < -3600 { removeDisplay() }
+    putBackWindows()
+    if !agents.isEmpty { lastUse = Date() } else if lastUse.timeIntervalSinceNow < -600 && !offAsked { turnOff() }
+    if offAsked && nothingIsHidden() { exit(0) }
   }
 }
 
-/// Lets an app open its windows and come to the front like any other app.
-func releaseApp(_ pid: pid_t) {
-  SLSProcessAssignToSpace(connection, pid, 0)
-  SetRecord(pid, _kLSApplicationHasSignalledItIsReadyKey, kCFBooleanTrue)
+/// macOS keeps an app from the front, whoever asks for it, while the app is not ready. `keepFromFront` makes sure that this mark alone decides.
+@discardableResult func allowFront(_ pid: pid_t, _ allowed: Bool) -> Bool {
+  SetRecord(pid, _kLSApplicationHasSignalledItIsReadyKey, allowed ? kCFBooleanTrue : kCFBooleanFalse) == 0
 }
 
-private var ownerKey = Date.distantPast
+/// macOS lets an app to the front, ready or not, when it started after the owner's last click or when it started in quarantine.
+@discardableResult func keepFromFront(_ pid: pid_t) -> Bool {
+  SetRecord(pid, _kLSLaunchEventRecordTimeKey, 1 as CFNumber)
+  if !ownerMustDecide(about: NSRunningApplication(processIdentifier: pid)?.bundleURL) { SetRecord(pid, _kLSLaunchedInQuarantineKey, kCFBooleanFalse) }
+  return allowFront(pid, false)
+}
 
-/// Sends the pointer back from the AI display. It has its own thread, so nothing else in the keeper can hold it up.
+/// Whether macOS still has to ask the owner about this app from the internet. The answer is in the attribute that a browser gives to a download.
+func ownerMustDecide(about app: URL?) -> Bool {
+  guard let app else { return true }
+  var text = [CChar](repeating: 0, count: 256)
+  let length = getxattr(app.path, "com.apple.quarantine", &text, text.count - 1, 0, 0), approvedByUser: UInt = 0x40
+  return length < 0 ? errno != ENOATTR : strtoul(text, nil, 16) & approvedByUser == 0
+}
+
+/// The app that a process works for: itself, or the app that started it.
+func app(of pid: pid_t) -> pid_t { responsibility_get_pid_responsible_for_pid(pid) }
+
+/// Moves the windows of an app to a desktop once. From then on it opens its windows like any other app.
+func moveApp(_ pid: pid_t, to desktop: UInt64) {
+  SLSProcessAssignToSpace(connection, pid, desktop)
+  SLSProcessAssignToSpace(connection, pid, 0)
+}
+
+/// Whether the owner holds the mouse button, Command or Return now. The clicks and keys of agents do not count, because they never pass the hardware.
+func ownerIsPressing() -> Bool {
+  let enter: CGKeyCode = 36
+  return CGEventSource.buttonState(.hidSystemState, button: .left) || CGEventSource.flagsState(.hidSystemState).contains(.maskCommand)
+    || CGEventSource.keyState(.hidSystemState, key: enter)
+}
+
+/// How often `guardPointer` has looked. `look` ends the keeper when this stands still.
+private let guardRounds = OSAllocatedUnfairLock(initialState: 0)
+
+/// Sends the pointer back from the AI display, and tells the keeper when the owner presses something. It has a thread of its own, because it cannot wait.
 func guardPointer() {
-  let anyInput = CGEventType(rawValue: ~0)!, command: CGKeyCode = 55, enter: CGKeyCode = 36
+  let anyInput = CGEventType(rawValue: ~0)!
+  var wasPressed = false, roundsAway = 0
   while true {
+    guardRounds.withLock { $0 += 1 }
     if let aiDisplay, let pointer = CGEvent(source: nil)?.location, CGDisplayBounds(aiDisplay).contains(pointer), let real = neighbor() {
       CGWarpMouseCursorPosition(CGPoint(x: min(max(pointer.x, real.minX), real.maxX - 1), y: min(max(pointer.y, real.minY), real.maxY - 1)))
       CGAssociateMouseAndMouseCursorPosition(1)
+      roundsAway += 1
+      if roundsAway > 100 && !wasPressed { fail("the pointer did not come back from the AI display, so the display went off") }
+    } else {
+      roundsAway = 0
     }
-    if [command, enter].contains(where: { CGEventSource.keyState(.hidSystemState, key: $0) }) { ownerKey = Date() }
+    let pressed = ownerIsPressing()
+    if pressed != wasPressed { DispatchQueue.main.async { keeper.ownerPressed() } }
+    wasPressed = pressed
     usleep(CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyInput) < 1 ? 3000 : 30_000)
+  }
+}
+
+/// Agents' apps that are starting, and since when.
+private let starting = OSAllocatedUnfairLock(initialState: [pid_t: Date]())
+
+/// Keeps starting apps from the front. An app that says it is ready takes the mark of `allowFront` away, and some come to the front right then.
+func guardFront() {
+  while true {
+    let appsStart = starting.withLock { apps in
+      apps = apps.filter { $0.value.timeIntervalSinceNow > -5 }
+      for pid in apps.keys { allowFront(pid, false) }
+      return !apps.isEmpty
+    }
+    usleep(appsStart ? 1000 : 50_000)
   }
 }
 
@@ -300,10 +434,6 @@ func keep() -> Never {
   NSApplication.shared.setActivationPolicy(.prohibited)
   keeper = Keeper()
   CFRunLoopAddSource(CFRunLoopGetMain(), CFMessagePortCreateRunLoopSource(nil, port, 0), .commonModes)
-  signal(SIGTERM, SIG_IGN)
-  let stop = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-  stop.setEventHandler { keeper.removeDisplay() }
-  stop.resume()
   NSApplication.shared.run()
   exit(0)
 }
@@ -317,7 +447,8 @@ func ask(_ request: [String]) -> String? {
 }
 
 func turnOn() {
-  if ask(["list"]) != nil { return }
+  if ask(["on"]) != nil { return }
+  if !hiddenWindows().isEmpty { FileHandle.standardError.write(Data("\(hiddenWarning()) So this waits for up to a minute.\n".utf8)) }
   let path = Bundle.main.executablePath!
   var attributes: posix_spawnattr_t?, files: posix_spawn_file_actions_t?, pid: pid_t = 0
   posix_spawnattr_init(&attributes)
@@ -329,10 +460,14 @@ func turnOn() {
   let words: [UnsafeMutablePointer<CChar>?] = [strdup(path), strdup("keep"), nil]
   guard posix_spawn(&pid, path, &files, &attributes, words, environ) == 0 else { fail("cannot start") }
   for _ in 0..<100 {
-    if ask(["list"]) != nil { return }
+    if ask(["on"]) != nil { return }
+    var status: Int32 = 0
+    // A keeper that finds another one ends without an error.
+    if waitpid(pid, &status, WNOHANG) == pid && status != 0 { break }
     usleep(100_000)
   }
-  fail("the AI display did not start, see \(path).log")
+  let reason = (try? String(contentsOfFile: path + ".log", encoding: .utf8)) ?? ""
+  fail("the AI display did not start. " + reason.replacingOccurrences(of: "ai-display: ", with: "").trimmingCharacters(in: .newlines))
 }
 
 // MARK: Commands
@@ -381,10 +516,13 @@ func open(_ arguments: [String]) {
   }
   if id == "com.apple.finder" { fail("the Finder and its windows belong to the owner. Use the shell for folders.") }
   if !extra.isEmpty && InSandbox() { fail("macOS drops --args when the caller runs in a sandbox") }
-  if runsOnlyOnce(app) && !extra.contains(where: { $0.hasPrefix("--user-data-dir=") })
-    && !NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty
-  {
-    fail("\(name) is already open and runs only once, so this would open in the owner's copy. Use ego-browser for web pages and the shell for files, or get a copy of your own with: --args --user-data-dir=<empty folder>")
+  let copies = NSRunningApplication.runningApplications(withBundleIdentifier: id), ownData = extra.contains { $0.hasPrefix("--user-data-dir=") }
+  if runsOnlyOnce(app) && !copies.isEmpty && !ownData {
+    fail("\(name) is already open and runs only once, so this would open in that copy. Use ego-browser for web pages and the shell for files, or start a copy of your own with: --args --user-data-dir=<empty folder>")
+  }
+  let agents = (ask(["list"]) ?? "").split(separator: " ").compactMap { pid_t($0) }
+  if items.isEmpty && !ownData && copies.contains(where: { $0.bundleURL == app && !agents.contains($0.processIdentifier) }) {
+    fail("the owner has \(name) open, and a second copy would work on the same data. Only a second copy that shows a file is safe: name the file.")
   }
   turnOn()
 
@@ -398,7 +536,8 @@ func open(_ arguments: [String]) {
   let opened = { (running: NSRunningApplication?, error: Error?) in
     guard let running else { fail(error?.localizedDescription ?? "\(app.path) did not start") }
     let pid = running.processIdentifier
-    _ = ask(["claim", "\(pid)"])
+    let problem = isStopped(pid) ? ask(["claim", "\(pid)"]) ?? "the AI display went off" : "macOS did not hold it at the start"
+    if !problem.isEmpty { close(pid, name, because: problem) }
     kill(pid, SIGCONT)
     report(pid, name: name)
   }
@@ -410,10 +549,24 @@ func open(_ arguments: [String]) {
   RunLoop.main.run()
 }
 
+func isStopped(_ pid: pid_t) -> Bool {
+  var info = proc_bsdinfo()
+  let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+  return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size && info.pbi_status == UInt32(SSTOP)
+}
+
+/// Ends an app that an agent opened a moment ago, before it can disturb the owner.
+func close(_ pid: pid_t, _ name: String, because problem: String) -> Never {
+  kill(pid, SIGKILL)
+  fail("\(name) was closed again: \(problem). This macOS may have changed, see README.md.")
+}
+
 func report(_ pid: pid_t, name: String) -> Never {
   for _ in 0..<200 {
     let mine = windows(.optionOnScreenOnly).filter { $0.pid == pid && $0.layer >= 0 }
     if !mine.isEmpty {
+      let problem = ask(["check", "\(pid)"]) ?? "the AI display went off"
+      if !problem.isEmpty { close(pid, name, because: problem) }
       printApp(pid, name, mine)
       print("Use it with: orca computer get-app-state --app pid:\(pid) --json")
       print("The owner cannot see it. To give it to the owner: ai-display show \(pid). When you are done: kill \(pid)")
@@ -447,14 +600,24 @@ case "list":
   for pid in apps.split(separator: " ").compactMap({ pid_t($0) }) {
     printApp(pid, NSRunningApplication(processIdentifier: pid)?.localizedName ?? "", all.filter { $0.pid == pid })
   }
-case "off": _ = ask(["off"])
+case "off":
+  guard ask(["off"]) != nil else { break }
+  let end = Date() + 3
+  while displays().contains(where: { CGDisplayVendorNumber($0) == vendor }) {
+    if end < Date() {
+      print("\(hiddenWarning()) It goes off when they are gone.")
+      break
+    }
+    usleep(20_000)
+  }
 case "keep": keep()
 case "afterwards":
-  // Runs beside the keeper and gets the process id of every app it binds. The end of that list means the keeper is gone, however it ended.
+  // Runs beside the keeper, which writes down here what would be left to do. The end of the input means that the keeper is gone.
   var apps: [pid_t] = []
-  while let line = readLine() { apps.append(pid_t(line)!) }
-  let hidden = hiddenWindows()
-  for app in apps { releaseApp(app) }
-  keepHidden(hidden)
+  while let line = readLine() { apps = line.split(separator: " ").compactMap { pid_t($0) } }
+  for app in apps {
+    SLSProcessAssignToSpace(connection, app, 0)
+    allowFront(app, true)
+  }
 default: print(usage)
 }

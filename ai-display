@@ -8,4 +8,8 @@ if [ ! -x "$tool" ] || [ -n "$(find "$here/src" -newer "$tool")" ]; then
   swiftc -O -o "$new" -import-objc-header "$here/src/system.h" -F/System/Library/PrivateFrameworks -framework SkyLight "$here/src/main.swift" >&2 || { rm "$new"; exit 1; }
   mv "$new" "$tool"
 fi
-exec "$tool" "$@"
+"$tool" "$@"
+result=$?
+# 128 and more means that macOS ended the tool, for example because a part of macOS that it needs is gone.
+[ $result -lt 128 ] || echo "ai-display: macOS ended this program. An update may have taken away a part of macOS that it needs, see README.md." >&2
+exit $result

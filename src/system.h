@@ -30,14 +30,15 @@ extern const CFStringRef _kLSOpenOptionStopProcessKey, _kLSOpenOptionLaunchWitho
 
 // The record that macOS keeps of each running app.
 typedef const struct __LSASN *LSASNRef;
-extern const CFStringRef _kLSApplicationHasSignalledItIsReadyKey, _kLSLaunchEventRecordTimeKey, _kLSApplicationDesiresAttentionKey;
+extern const CFStringRef _kLSApplicationHasSignalledItIsReadyKey, _kLSLaunchEventRecordTimeKey, _kLSLaunchedInQuarantineKey, _kLSApplicationDesiresAttentionKey;
 LSASNRef _LSASNCreateWithPid(CFAllocatorRef allocator, pid_t pid);
 OSStatus _LSSetApplicationInformationItem(int session, LSASNRef app, CFStringRef key, CFTypeRef value, CFDictionaryRef *result);
-static inline void SetRecord(pid_t pid, CFStringRef key, CFTypeRef value) {
+static inline OSStatus SetRecord(pid_t pid, CFStringRef key, CFTypeRef value) {
   LSASNRef app = _LSASNCreateWithPid(NULL, pid);
-  if (!app) return;
-  _LSSetApplicationInformationItem(-2, app, key, value, NULL);
+  if (!app) return procNotFound;
+  OSStatus result = _LSSetApplicationInformationItem(-2, app, key, value, NULL);
   CFRelease(app);
+  return result;
 }
 
 // The app that a process works for: itself, or the app that started it or uses it as a service.
@@ -51,8 +52,6 @@ CFArrayRef CGSCopyManagedDisplaySpaces(int connection);
 CFArrayRef CGSCopySpacesForWindows(int connection, int mask, CFArrayRef windows);
 // Opens all windows of a process on one desktop, and moves the ones it already has. 0 ends that.
 CGError SLSProcessAssignToSpace(int connection, pid_t pid, uint64_t space);
-CGError SLSMoveWindow(int connection, CGWindowID window, const CGPoint *origin);
-CGError SLSGetWindowBounds(int connection, CGWindowID window, CGRect *bounds);
 CGError _SLPSGetFrontProcess(ProcessSerialNumber *process);
 CGError _SLPSSetFrontProcessWithOptions(const ProcessSerialNumber *process, CGWindowID window, uint32_t options);
 
@@ -64,8 +63,9 @@ static inline pid_t FrontProcess(void) {
   pid_t pid = 0;
   return _SLPSGetFrontProcess(&process) == 0 && GetProcessPID(&process, &pid) == 0 ? pid : 0;
 }
-static inline void BringToFront(pid_t pid, CGWindowID window, bool withWindows) {
+// Gives an app the front and the keyboard. With a window number the windows stay in their order, without one those of the app go on top.
+static inline void BringToFront(pid_t pid, CGWindowID window) {
   ProcessSerialNumber process;
-  if (GetProcessForPID(pid, &process) == 0) _SLPSSetFrontProcessWithOptions(&process, window, withWindows ? 0x200 : 0x600);
+  if (GetProcessForPID(pid, &process) == 0) _SLPSSetFrontProcessWithOptions(&process, window, 0x200);
 }
 #pragma clang diagnostic pop
