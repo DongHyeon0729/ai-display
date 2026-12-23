@@ -34,6 +34,7 @@ typedef const struct __LSASN *LSASNRef;
 extern const CFStringRef _kLSApplicationHasSignalledItIsReadyKey, _kLSLaunchEventRecordTimeKey, _kLSLaunchedInQuarantineKey, _kLSApplicationDesiresAttentionKey;
 LSASNRef _LSASNCreateWithPid(CFAllocatorRef allocator, pid_t pid);
 OSStatus _LSSetApplicationInformationItem(int session, LSASNRef app, CFStringRef key, CFTypeRef value, CFDictionaryRef *result);
+CFTypeRef _LSCopyApplicationInformationItem(int session, LSASNRef app, CFStringRef key);
 static inline OSStatus SetRecord(pid_t pid, CFStringRef key, CFTypeRef value) {
   LSASNRef app = _LSASNCreateWithPid(NULL, pid);
   if (!app) return procNotFound;
@@ -42,11 +43,29 @@ static inline OSStatus SetRecord(pid_t pid, CFStringRef key, CFTypeRef value) {
   return result;
 }
 
+typedef void (^LSNotificationBlock)(int code, double time, CFTypeRef data, LSASNRef app, int session, CFTypeRef notification);
+CFTypeRef _LSScheduleNotificationOnQueueWithBlock(int session, CFTypeRef app, dispatch_queue_t queue, LSNotificationBlock block);
+OSStatus _LSModifyNotification(CFTypeRef notification, long added, const int *add, long removed, const int *remove, CFTypeRef a, CFTypeRef b);
+// Calls the block each time somebody opens a file, a link or the app itself in a copy that already runs, and wants to see it in front.
+static inline bool OnOpenInRunningApp(void (^opened)(pid_t pid)) {
+  const int code = 0x293;
+  CFTypeRef notification = _LSScheduleNotificationOnQueueWithBlock(-2, NULL, dispatch_get_main_queue(), ^(int c, double t, CFTypeRef d, LSASNRef app, int s, CFTypeRef n) {
+    pid_t pid = 0;
+    CFTypeRef number = app ? _LSCopyApplicationInformationItem(-2, app, CFSTR("pid")) : NULL;
+    if (number && CFGetTypeID(number) == CFNumberGetTypeID()) CFNumberGetValue(number, kCFNumberIntType, &pid);
+    if (number) CFRelease(number);
+    if (pid) opened(pid);
+  });
+  return notification && _LSModifyNotification(notification, 1, &code, 0, NULL, NULL, NULL) == 0;
+}
+
 // The app that a process works for: itself, or the app that started it or uses it as a service.
 pid_t responsibility_get_pid_responsible_for_pid(pid_t pid);
 
 int sandbox_check(pid_t pid, const char *operation, int type, ...);
 static inline bool InSandbox(void) { return sandbox_check(getpid(), NULL, 0) != 0; }
+
+AXError _AXUIElementGetWindow(AXUIElementRef element, CGWindowID *window);
 
 int CGSMainConnectionID(void);
 CFArrayRef CGSCopyManagedDisplaySpaces(int connection);
