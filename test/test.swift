@@ -60,9 +60,15 @@ final class TestApp: NSObject, NSApplicationDelegate {
   override func read(from data: Data, ofType type: String) throws { text = String(decoding: data, as: UTF8.self) }
 }
 
+/// Keeps the files of the test out of the owner's lists of recent items.
+final class TestDocuments: NSDocumentController {
+  override func noteNewRecentDocumentURL(_ url: URL) {}
+}
+
 /// Without a word it prints the texts of its documents and closes them. The words begin with a dash, because an app like this takes others for files.
 final class DocumentApp: NSObject, NSApplicationDelegate {
   private static let words = UserDefaults.standard
+  private let documents = TestDocuments()
   private let window = NSWindow(contentRect: NSRect(x: 300, y: 400, width: 480, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
 
   static func run() -> Never {
