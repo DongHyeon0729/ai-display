@@ -70,6 +70,14 @@ func windows(_ which: CGWindowListOption) -> [Window] {
   }
 }
 
+/// The running copies of an app. In the moment when some program ends, macOS can answer that there are none, so this asks a second time.
+func copies(of id: String) -> [NSRunningApplication] {
+  let found = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+  if !found.isEmpty { return found }
+  usleep(20_000)
+  return NSRunningApplication.runningApplications(withBundleIdentifier: id)
+}
+
 /// Whether a window of this app is in front of all others on the owner's screens.
 func isOnTop(_ app: pid_t) -> Bool {
   windows(.optionOnScreenOnly).first { $0.isOnRealDisplay && ($0.layer == 0 || $0.pid == app && $0.isOrdinary) }?.pid == app
@@ -355,9 +363,9 @@ final class Keeper: NSObject {
   func answer(_ request: [String]) -> String {
     let pid = request.count > 1 ? pid_t(request[1]) ?? 0 : 0
     switch request[0] {
-    case "claim": return claim(pid)
+    case "claim": return claim(pid, isStarting: true)
     case "take":
-      let problem = claim(pid)
+      let problem = claim(pid, isStarting: false)
       if FrontProcess() == pid { giveFront(to: nextOwnersApp()) }
       return problem
     case "check": return problem(of: pid)
@@ -373,13 +381,13 @@ final class Keeper: NSObject {
   }
 
   /// Binds an app to the AI display and keeps it from the front. Answers what went wrong, like `answer`.
-  private func claim(_ pid: pid_t) -> String {
+  private func claim(_ pid: pid_t, isStarting: Bool) -> String {
     guard let display, let desktop = desktop(of: display.displayID) else { return "the AI display has no desktop" }
     guard let start = process(pid)?.start else { return "it is not running" }
     apps[pid] = OpenedApp(start: start, holder: .agent)
     if !isSaved { return "cannot write \(Record.file.path)" }
     tookFront.remove(pid)
-    starting.withLock { $0[pid] = Date() }
+    if isStarting { starting.withLock { $0[pid] = Date() } }
     if SLSProcessAssignToSpace(connection, pid, desktop) != .success { return "macOS did not bind it to the AI display" }
     return keepFromFront(pid) ? "" : "macOS did not keep it from the front"
   }
@@ -395,7 +403,7 @@ final class Keeper: NSObject {
   /// The owner clicked, or pressed Command or Return. In the Dock, the app switcher, Spotlight and the Finder that can ask for an app,
   /// so for a second the agents' apps may come to the front.
   func ownerPressed() {
-    let places = ["com.apple.dock", "com.apple.Spotlight"].flatMap(NSRunningApplication.runningApplications(withBundleIdentifier:)).map(\.processIdentifier)
+    let places = ["com.apple.dock", "com.apple.Spotlight"].flatMap(copies).map(\.processIdentifier)
     let inFinder = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.finder"
     guard inFinder || windows(.optionOnScreenOnly).contains(where: { places.contains($0.pid) }) else { return }
     ownerAsked = Date()
@@ -405,7 +413,7 @@ final class Keeper: NSObject {
   /// The app that the owner sees in front when no app of an agent is there.
   private func nextOwnersApp() -> pid_t {
     let next = windows(.optionOnScreenOnly).first { $0.layer == 0 && $0.isOnRealDisplay && apps[app(of: $0.pid)]?.holder ?? .owner == .owner }
-    return next?.pid ?? NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first?.processIdentifier ?? ownerApp
+    return next?.pid ?? copies(of: "com.apple.finder").first?.processIdentifier ?? ownerApp
   }
 
   private func isAgents(_ pid: pid_t) -> Bool { apps[app(of: pid)]?.holder == .agent }
@@ -422,7 +430,7 @@ final class Keeper: NSObject {
 
   @objc private func appStarted(_ note: Notification) {
     guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-    if isAgents(app.processIdentifier) { _ = claim(app.processIdentifier) }
+    if isAgents(app.processIdentifier) { _ = claim(app.processIdentifier, isStarting: true) }
   }
 
   private func ownerTakes(_ app: pid_t) {
@@ -598,8 +606,9 @@ func keep() -> Never {
   exit(0)
 }
 
+/// The keeper answers once its display is on. Before that it can wait for a minute until it may turn the display on.
 func ask(_ request: [String]) -> String? {
-  guard let port = CFMessagePortCreateRemote(nil, service), let data = try? JSONEncoder().encode(request) else { return nil }
+  guard isOn(), let port = CFMessagePortCreateRemote(nil, service), let data = try? JSONEncoder().encode(request) else { return nil }
   var reply: Unmanaged<CFData>?
   let result = CFMessagePortSendRequest(port, 0, data as CFData, 10, 10, CFRunLoopMode.defaultMode.rawValue, &reply)
   guard result == kCFMessagePortSuccess, let reply else { return nil }
@@ -619,7 +628,8 @@ func turnOn() {
   posix_spawn_file_actions_adddup2(&files, 1, 2)
   let words: [UnsafeMutablePointer<CChar>?] = [strdup(path), strdup("keep"), nil]
   guard posix_spawn(&pid, path, &files, &attributes, words, environ) == 0 else { fail("cannot start") }
-  for _ in 0..<100 {
+  let end = Date() + 75
+  while Date() < end {
     if ask(["on"]) != nil { return }
     var status: Int32 = 0
     // A keeper that finds another one ends without an error.
@@ -672,7 +682,7 @@ func objection(to app: URL, with arguments: [String], showsFile: Bool) -> String
   if isEditor && (id.hasPrefix("com.microsoft.") || isInstalled && !id.hasPrefix("com.apple.") && !isDocumentApp(app)) {
     return "\(name) keeps unsaved text in files of its own, and nobody has tested whether a second copy leaves the text of the owner alone. Read or convert the file with a program that opens no window, for example textutil, qlmanage -t -o <folder>, soffice --headless or a Python library.\(advice)"
   }
-  let copies = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+  let copies = copies(of: id)
   if !copies.isEmpty && (isChromium || bundle?.object(forInfoDictionaryKey: "LSMultipleInstancesProhibited") as? Bool == true) {
     return "\(name) is already open and runs only once, so this would open in that copy. Use ego-browser for web pages and the shell for files.\(advice)"
   }
@@ -809,8 +819,7 @@ func showBrowser() {
     exit(0)
   }
   // Agents can have copies of their own open. The one that started first is the owner's, and macOS chooses it too.
-  let copies = NSRunningApplication.runningApplications(withBundleIdentifier: "com.citrolabs.ego.lite")
-  let browser = copies.min { $0.launchDate ?? .distantPast < $1.launchDate ?? .distantPast }
+  let browser = copies(of: "com.citrolabs.ego.lite").min { $0.launchDate ?? .distantPast < $1.launchDate ?? .distantPast }
   if let pid = browser?.processIdentifier, windows(.optionAll).contains(where: { $0.pid == pid && $0.isOrdinary && isOpen($0.id) }) { show(pid) }
   // Without a window it gets what a click on its icon in the Dock sends. It opens a window then, and that shows the page.
   guard let app = findApp("ego lite") else { fail("there is no app ego lite") }

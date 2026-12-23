@@ -452,7 +452,13 @@ func clickInDock(_ name: String) {
     AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
     return value
   }
-  let dock = AXUIElementCreateApplication(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock")[0].processIdentifier)
+  // In the moment when some program ends, macOS can answer that the Dock does not run.
+  var found: NSRunningApplication?
+  _ = wait(1) {
+    found = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first
+    return found != nil
+  }
+  let dock = AXUIElementCreateApplication(found!.processIdentifier)
   let icons = (get(dock, kAXChildrenAttribute) as? [AXUIElement] ?? []).flatMap { get($0, kAXChildrenAttribute) as? [AXUIElement] ?? [] }
   guard let icon = icons.first(where: { get($0, kAXTitleAttribute) as? String == name }) else { return }
   var last = CGPoint.zero
