@@ -221,6 +221,7 @@ final class Keeper: NSObject {
     CGDisplayRegisterReconfigurationCallback({ _, change, _ in if !change.contains(.beginConfigurationFlag) { keeper?.place() } }, nil)
     // `ai-display open` always starts a new copy. So whoever opens something in a copy that runs is the owner, or wants to show it to them.
     guard OnOpenInRunningApp({ pid in if self.isAgents(pid) { self.ownerTakes(pid) } }) else { fail("this macOS no longer tells which files the owner opens. See README.md.") }
+    frontChanged()
     Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in self.look() }
   }
 
@@ -321,7 +322,11 @@ final class Keeper: NSObject {
   func answer(_ request: [String]) -> String {
     let pid = request.count > 1 ? pid_t(request[1]) ?? 0 : 0
     switch request[0] {
-    case "claim", "take": return claim(pid)
+    case "claim": return claim(pid)
+    case "take":
+      let problem = claim(pid)
+      if FrontProcess() == pid { giveFront(to: nextOwnersApp()) }
+      return problem
     case "check": return problem(of: pid)
     case "show":
       giveToOwner(pid)
@@ -364,6 +369,12 @@ final class Keeper: NSObject {
     for pid in agents { allowFront(pid, true) }
   }
 
+  /// The app that the owner sees in front when no app of an agent is there.
+  private func nextOwnersApp() -> pid_t {
+    let next = windows(.optionOnScreenOnly).first { $0.layer == 0 && $0.isOnRealDisplay && apps[app(of: $0.pid)]?.holder ?? .owner == .owner }
+    return next?.pid ?? NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first?.processIdentifier ?? ownerApp
+  }
+
   private func isAgents(_ pid: pid_t) -> Bool { apps[app(of: pid)]?.holder == .agent }
 
   private func giveToOwner(_ front: pid_t) {
@@ -391,6 +402,8 @@ final class Keeper: NSObject {
     let front = FrontProcess()
     if !isAgents(front) {
       ownerApp = front
+      // What came onto the owner's screen when the AI display went off is theirs as soon as they use it.
+      if apps[app(of: front)]?.holder == .exposed { giveToOwner(front) }
       return
     }
     if ownerAsked.timeIntervalSinceNow > -1 {

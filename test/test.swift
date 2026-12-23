@@ -553,7 +553,7 @@ let control = Watch(), asking = open(testApp, "--args", "transparent"), front = 
 func isOnTop() -> Bool { windows(.optionOnScreenOnly).first { $0.layer == 0 && $0.frame.intersects(real) }?.pid == asking }
 func take() -> Double? {
   run([tool, "take", "\(asking)"])
-  return wait(2) { !isOnReal(asking) && isListed(asking) }
+  return wait(2) { !isOnReal(asking) && isListed(asking) && FrontProcess() != asking }
 }
 run([tool, "show", "\(asking)"])
 let shown = wait(2, until: isOnTop)
@@ -570,7 +570,7 @@ clickInDock("AIDisplayTest")
 let clicked = wait(2, until: isOwners), refused = !end(asking), closed = take() != nil && end(asking)
 CGWarpMouseCursorPosition(pointerBefore)
 CGAssociateMouseAndMouseCursorPosition(1)
-check("4 the owner takes an app", opened != nil && takenAgain != nil && clicked != nil && refused && closed, "a file that the owner opened in the agents' app was in front of them after \(ms(opened)), the app after a click in the Dock \(ms(clicked)). `close` \(refused ? "refused then" : "ENDED IT"), and \(closed ? "ended it" : "DID NOT END IT") when an agent had it again")
+check("4 the owner takes an app", opened != nil && takenAgain != nil && clicked != nil && refused && closed, "a file that the owner opened in the agents' app was in front of them after \(ms(opened)). `take` took the app back and the keyboard returned after \(ms(takenAgain)). A click in the Dock put it in front again after \(ms(clicked)). `close` \(refused ? "refused then" : "ENDED IT"), and \(closed ? "ended it" : "DID NOT END IT") when an agent had it again")
 
 var earlier: pid_t?
 for way in ["off", "kill -9"] {
