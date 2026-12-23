@@ -43,6 +43,16 @@ static inline OSStatus SetRecord(pid_t pid, CFStringRef key, CFTypeRef value) {
   return result;
 }
 
+// Whether an app was started without coming to the front.
+static inline bool StartedInBackground(pid_t pid) {
+  LSASNRef app = _LSASNCreateWithPid(NULL, pid);
+  if (!app) return false;
+  CFTypeRef value = _LSCopyApplicationInformationItem(-2, app, CFSTR("LSLaunchDoNotBringFrontmost"));
+  CFRelease(app);
+  if (value) CFRelease(value);
+  return value == kCFBooleanTrue;
+}
+
 typedef void (^LSNotificationBlock)(int code, double time, CFTypeRef data, LSASNRef app, int session, CFTypeRef notification);
 CFTypeRef _LSScheduleNotificationOnQueueWithBlock(int session, CFTypeRef app, dispatch_queue_t queue, LSNotificationBlock block);
 OSStatus _LSModifyNotification(CFTypeRef notification, long added, const int *add, long removed, const int *remove, CFTypeRef a, CFTypeRef b);

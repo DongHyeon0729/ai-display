@@ -360,10 +360,13 @@ func agentInTextEdit() -> String? {
 }
 
 /// The owner has text in a document app that they did not save. An agent opens a file in the same app and types nothing.
+/// The file has the mark of a download, so macOS checks it first and then lets the app go on by itself.
 func agentInDocumentApp() -> String? {
   func owner(_ words: String...) -> String { run([documentApp + "/Contents/MacOS/AIDisplayTest"] + words).trimmingCharacters(in: .whitespacesAndNewlines) }
-  let file = testFile + "-file", report = testFile + "-report"
+  let file = testFile.replacingOccurrences(of: ".txt", with: "-download.txt"), report = testFile + "-report"
+  let mark = "0081;\(String(Int(Date().timeIntervalSince1970), radix: 16));AIDisplayTest;"
   try! "the file".write(toFile: file, atomically: true, encoding: .utf8)
+  setxattr(file, "com.apple.quarantine", mark, mark.utf8.count, 0, 0)
   _ = owner("-write", "the owner's text")
   let pid = open("-a", documentApp, file, "--args", "-agent", report)
   end(pid)
@@ -533,7 +536,7 @@ let shownAtStart = longestOnReal(hiddenAtStart) {
 watch.stop()
 check("1 not visible", watch.longest.isEmpty, "longest time on the real display: \(testedApps.map { "\($0) \(ms(watch.longest[$0] ?? 0))" }.joined(separator: ", ")) (looked every 5 ms, longest gap \(ms(watch.longestGap))), a frame reached over the shared corner, where macOS does not draw it, for \(ms(watch.overTheEdge))")
 check("2 no interruption", watch.fronts.isEmpty && watch.keyboard.count == 1 && watch.pointerMoves == 0, "other apps in front \(watch.fronts.count) times for \(ms(watch.away)) \(watch.fronts), keyboard \(watch.keyboard.isEmpty ? "not measured, this terminal has no accessibility right" : "with \(watch.keyboard.joined(separator: ", "))"), pointer moved \(watch.pointerMoves) times")
-check("3 usable, 5 shared", problems.isEmpty, problems.isEmpty ? "five agents at once opened, typed, clicked and took pictures, and the unsaved text of the owner stayed out of their copy" : problems.joined(separator: "\n"))
+check("3 usable, 5 shared", problems.isEmpty, problems.isEmpty ? "five agents at once opened, typed, clicked and took pictures, one of them a download, and the unsaved text of the owner stayed out of their copy" : problems.joined(separator: "\n"))
 
 check("6 turning on", waitedToStart && shownAtStart == 0, hiddenWindow(waitedToStart, shownAtStart))
 let whileOn = compare(layout())

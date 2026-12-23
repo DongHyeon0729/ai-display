@@ -387,7 +387,7 @@ final class Keeper: NSObject {
     apps[pid] = OpenedApp(start: start, holder: .agent)
     if !isSaved { return "cannot write \(Record.file.path)" }
     tookFront.remove(pid)
-    if isStarting { starting.withLock { $0[pid] = Date() } }
+    if isStarting { starting.withLock { $0[pid] = .distantFuture } }
     if SLSProcessAssignToSpace(connection, pid, desktop) != .success { return "macOS did not bind it to the AI display" }
     return keepFromFront(pid) ? "" : "macOS did not keep it from the front"
   }
@@ -512,9 +512,12 @@ final class Keeper: NSObject {
 }
 
 /// macOS lets an app to the front, ready or not, when it started after the owner's last click or when it started in quarantine.
+/// While the app is held, macOS may still be checking it or its file from the internet, so that mark stays until the app goes on.
 @discardableResult func keepFromFront(_ pid: pid_t) -> Bool {
   SetRecord(pid, _kLSLaunchEventRecordTimeKey, 1 as CFNumber)
-  if !ownerMustDecide(about: NSRunningApplication(processIdentifier: pid)?.bundleURL) { SetRecord(pid, _kLSLaunchedInQuarantineKey, kCFBooleanFalse) }
+  if process(pid)?.isStopped == false && !ownerMustDecide(about: NSRunningApplication(processIdentifier: pid)?.bundleURL) {
+    SetRecord(pid, _kLSLaunchedInQuarantineKey, kCFBooleanFalse)
+  }
   return allowFront(pid, false)
 }
 
@@ -573,7 +576,7 @@ func guardPointer() {
   }
 }
 
-/// Agents' apps that are starting, and since when.
+/// Agents' apps that are starting, and since when they run: in the distant future while they are held.
 private let starting = OSAllocatedUnfairLock(initialState: [pid_t: Date]())
 
 /// Keeps starting apps from the front. An app that says it is ready takes the mark of `allowFront` away, and some come to the front right then.
@@ -581,7 +584,14 @@ func guardFront() {
   while true {
     let appsStart = starting.withLock { apps in
       apps = apps.filter { $0.value.timeIntervalSinceNow > -5 }
-      for pid in apps.keys { allowFront(pid, false) }
+      for (pid, start) in apps where process(pid)?.isStopped != true {
+        if start == .distantFuture {
+          apps[pid] = Date()
+          keepFromFront(pid)
+        } else {
+          allowFront(pid, false)
+        }
+      }
       return !apps.isEmpty
     }
     usleep(appsStart ? 1000 : 50_000)
@@ -732,23 +742,38 @@ func open(_ arguments: [String]) {
   configuration.arguments = extra
   // The app starts stopped and goes on only when its windows are bound to the AI display.
   configuration._setAdditionalLSOpenOptions([_kLSOpenOptionStopProcessKey!: true, _kLSOpenOptionLaunchWithoutRestoringStateKey!: true])
-  let launch = UInt64(Date().timeIntervalSince1970 * 1_000_000)
-  let opened = { (running: NSRunningApplication?, error: Error?) in
-    guard let running else { fail(error?.localizedDescription ?? "\(app.path) did not start") }
-    let pid = running.processIdentifier, started = process(pid)
-    // Of an app that runs only once, macOS answers with the copy that is already open. That can be the owner's.
-    if let started, started.start < launch { fail("\(name) runs only once and was already open, so macOS opened this in that copy. Leave that copy alone.") }
-    let problem = started?.isStopped == true ? ask(["claim", "\(pid)"]) ?? "the AI display went off" : "macOS did not hold it at the start"
+  let launch = UInt64(Date().timeIntervalSince1970 * 1_000_000), end = Date() + 15, id = Bundle(url: app)?.bundleIdentifier ?? ""
+  var bound: Set<pid_t> = [], answer: (app: NSRunningApplication?, error: Error?)?
+  let answered = { (running: NSRunningApplication?, error: Error?) in DispatchQueue.main.async { answer = (running, error) } }
+  if items.isEmpty {
+    NSWorkspace.shared.openApplication(at: app, configuration: configuration, completionHandler: answered)
+  } else {
+    NSWorkspace.shared.open(items, withApplicationAt: app, configuration: configuration, completionHandler: answered)
+  }
+  // While macOS checks an app or a file from the internet, it holds the app. Then it lets the app go on by itself, before it answers. So this binds each
+  // new copy as soon as it exists. A copy that the owner starts in the same moment is not among them, because it comes to the front.
+  while answer == nil {
+    for pid in NSRunningApplication.runningApplications(withBundleIdentifier: id).map(\.processIdentifier) where !bound.contains(pid) {
+      guard let new = process(pid), new.start >= launch, new.isStopped, StartedInBackground(pid) else { continue }
+      if ask(["claim", "\(pid)"]) == "" { bound.insert(pid) }
+    }
+    if Date() > end {
+      fail("macOS still holds \(name). It checks an app or a file from the internet, or asks the owner about it in a window, so tell them. Afterwards look at ai-display list, and open it again if it is not there.")
+    }
+    RunLoop.main.run(until: Date() + 0.002)
+  }
+  guard let pid = answer?.app?.processIdentifier else { fail(answer?.error?.localizedDescription ?? "\(app.path) did not start") }
+  let started = process(pid)
+  // Of an app that runs only once, macOS answers with the copy that is already open. That can be the owner's.
+  if let started, started.start < launch { fail("\(name) runs only once and was already open, so macOS opened this in that copy. Leave that copy alone.") }
+  if started?.isStopped == true {
+    let problem = ask(["claim", "\(pid)"]) ?? "the AI display went off"
     if !problem.isEmpty { undo(pid, name, because: problem) }
     kill(pid, SIGCONT)
-    report(pid, name: name)
+  } else if !bound.contains(pid) {
+    undo(pid, name, because: "macOS did not hold it at the start")
   }
-  if items.isEmpty {
-    NSWorkspace.shared.openApplication(at: app, configuration: configuration, completionHandler: opened)
-  } else {
-    NSWorkspace.shared.open(items, withApplicationAt: app, configuration: configuration, completionHandler: opened)
-  }
-  RunLoop.main.run()
+  report(pid, name: name)
 }
 
 /// Ends an app that this command started a moment ago, before it can disturb the owner.
