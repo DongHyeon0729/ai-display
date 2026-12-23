@@ -471,15 +471,6 @@ func clickInDock(_ name: String) {
   click()
 }
 
-/// Whether macOS lets this app to the front. The app of the owner gets the front back.
-func canComeToFront(_ pid: pid_t) -> Bool {
-  let owner = FrontProcess(), window = windows(.optionOnScreenOnly).first { $0.pid == owner && $0.layer == 0 }?.id ?? 0
-  BringToFront(pid, 0)
-  let came = wait(1) { FrontProcess() == pid } != nil
-  BringToFront(owner, CGWindowID(window))
-  return came
-}
-
 // MARK: The test
 
 let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!)
@@ -578,17 +569,15 @@ CGWarpMouseCursorPosition(pointerBefore)
 CGAssociateMouseAndMouseCursorPosition(1)
 check("4 the owner takes an app", opened != nil && takenAgain != nil && clicked != nil && refused && closed, "a file that the owner opened in the agents' app was in front of them after \(ms(opened)). `take` took the app back and the keyboard returned after \(ms(takenAgain)). A click in the Dock put it in front again after \(ms(clicked)). `close` \(refused ? "refused then" : "ENDED IT"), and \(closed ? "ended it" : "DID NOT END IT") when an agent had it again")
 
+let frontWindow = windows(.optionOnScreenOnly).first { $0.pid == front && $0.layer == 0 }?.id ?? 0
 var earlier: pid_t?
 for way in ["off", "kill -9"] {
-  // With a file, because an app that is open on the real display may not get a second copy without one.
-  let left = open("-a", testApp, testFile, "--args", "transparent")
   if let earlier {
-    sleep(1)
-    let stayed = isOnReal(earlier) && isListed(earlier)
     run([tool, "take", "\(earlier)"])
-    let taken = wait(2) { !isOnReal(earlier) }, closed = end(earlier)
-    check("6 on again", stayed && taken != nil && closed, "the window of the round before \(stayed ? "stayed on the real display and in the list" : "WAS MOVED OR FORGOTTEN"), `take` took it back after \(ms(taken)), and `close` \(closed ? "ended it" : "DID NOT END IT")")
+    let taken = wait(2) { !isOnReal(earlier) && isListed(earlier) }, closed = end(earlier)
+    check("6 on again", taken != nil && closed, "`take` took the app of the round before back after \(ms(taken)), and `close` \(closed ? "ended it" : "DID NOT END IT")")
   }
+  let left = open(testApp, "--args", "transparent")
   earlier = left
   if way == "off" {
     let hidden = hideWindow()
@@ -606,8 +595,16 @@ for way in ["off", "kill -9"] {
   let gone = wait(60) { displays().count == before.displays.count }
   _ = wait(2) { isOnReal(left) }
   sleep(1)
-  let after = compare(layout()), safe = isOnReal(left) && isListed(left), free = canComeToFront(left)
-  check("6 after \(way)", gone != nil && after.0 && safe && free, "the AI display was gone after \(ms(gone)), \(after.1), the agents' window \(safe ? "is on the real display and in the list" : "IS LOST") and \(free ? "can" : "CANNOT") come to the front")
+  let after = compare(layout()), safe = isOnReal(left) && isListed(left)
+  check("6 after \(way)", gone != nil && after.0 && safe, "the AI display was gone after \(ms(gone)), \(after.1), the agents' window \(safe ? "is on the real display and in the list" : "IS LOST")")
+  clickInDock("AIDisplayTest")
+  let used = wait(2) { FrontProcess() == left }
+  usleep(500_000)
+  BringToFront(front, CGWindowID(frontWindow))
+  CGWarpMouseCursorPosition(pointerBefore)
+  CGAssociateMouseAndMouseCursorPosition(1)
+  let away = wait(2) { FrontProcess() == front }, forgotten = !isListed(left), refused = !end(left)
+  check("6 used after \(way)", used != nil && away != nil && forgotten && refused, "a click in the Dock put the agents' app in front after \(ms(used)). When the owner was in another app again, it was \(forgotten ? "not in the list any more" : "STILL IN THE LIST"), and `close` \(refused ? "refused" : "ENDED IT")")
 }
 for pid in started { kill(pid, SIGTERM) }
 exit(failed ? 1 : 0)

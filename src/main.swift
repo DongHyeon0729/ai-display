@@ -139,9 +139,9 @@ func hiddenWarning() -> String {
 enum Holder: String, Codable {
   /// An agent has it: its windows live on the AI display.
   case agent
-  /// An agent has it, but its windows came onto the owner's screen when the AI display went off.
+  /// An agent has it, but its windows came onto the owner's screen when the AI display went off, and the owner has not used it since.
   case exposed
-  /// An agent showed it to the owner, or the owner took it.
+  /// An agent showed it to the owner, or the owner took or used it.
   case owner
 }
 
@@ -159,13 +159,42 @@ func process(_ pid: pid_t) -> (start: UInt64, isStopped: Bool)? {
   return (info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec, info.pbi_status == UInt32(SSTOP))
 }
 
-/// The keeper writes down here who has which app. It is for the time after the AI display went off, so `savedApps` calls the apps of agents exposed.
-let appsFile = URL(fileURLWithPath: Bundle.main.executablePath! + ".apps")
+/// Who has which app, for the time when the AI display is off.
+struct Record: Codable {
+  let apps: [pid_t: OpenedApp]
+  /// The helper that watches the apps after the keeper ended, and its start time.
+  let watcher: pid_t, watcherStart: UInt64
 
+  static let file = URL(fileURLWithPath: Bundle.main.executablePath! + ".apps")
+
+  static func read() -> Record? { try? JSONDecoder().decode(Record.self, from: Data(contentsOf: file)) }
+
+  static func write(_ apps: [pid_t: OpenedApp], watcher: pid_t) -> Bool {
+    let record = Record(apps: apps, watcher: watcher, watcherStart: process(watcher)?.start ?? 0)
+    return (try? JSONEncoder().encode(record).write(to: file, options: .atomic)) != nil
+  }
+}
+
+/// The apps that are still open. When the helper is gone, nobody saw whether the owner used them, so they count as the owner's.
 func savedApps() -> [pid_t: OpenedApp] {
-  let apps = (try? JSONDecoder().decode([pid_t: OpenedApp].self, from: Data(contentsOf: appsFile))) ?? [:]
-  return apps.filter { process($0.key)?.start == $0.value.start }
-    .mapValues { OpenedApp(start: $0.start, holder: $0.holder == .agent ? .exposed : $0.holder) }
+  guard let record = Record.read() else { return [:] }
+  let isWatched = process(record.watcher)?.start == record.watcherStart
+  return record.apps.filter { process($0.key)?.start == $0.value.start }
+    .mapValues { OpenedApp(start: $0.start, holder: $0.holder == .owner || !isWatched ? .owner : .exposed) }
+}
+
+/// An app that came onto the owner's screen is theirs from the moment they use it. No agent may end it then.
+func giveUsedAppsToOwner(in apps: inout [pid_t: OpenedApp]) {
+  let front = app(of: FrontProcess())
+  for (pid, one) in apps where one.holder == .exposed && app(of: pid) == front { apps[pid]?.holder = .owner }
+}
+
+/// Lets go of apps that the AI display held.
+func letGo(of apps: [pid_t: OpenedApp]) {
+  for pid in apps.keys {
+    SLSProcessAssignToSpace(connection, pid, 0)
+    allowFront(pid, true)
+  }
 }
 
 func openedApps() -> [pid_t: OpenedApp] {
@@ -173,7 +202,7 @@ func openedApps() -> [pid_t: OpenedApp] {
   return (try? JSONDecoder().decode([pid_t: OpenedApp].self, from: Data(reply.utf8))) ?? [:]
 }
 
-/// Those that the owner does not have. An app that only came onto their screen counts as theirs while they work in it.
+/// Those that the owner does not have. What is in front now is theirs, also when nobody has written that down yet.
 func agentsApps() -> [pid_t: OpenedApp] { openedApps().filter { $0.value.holder == .agent || $0.value.holder == .exposed && FrontProcess() != $0.key } }
 
 // MARK: The keeper, one background process that holds the display and knows which apps are the agents'.
@@ -181,8 +210,9 @@ func agentsApps() -> [pid_t: OpenedApp] { openedApps().filter { $0.value.holder 
 
 final class Keeper: NSObject {
   private var apps = savedApps() {
-    didSet { if apps != oldValue { try? JSONEncoder().encode(apps).write(to: appsFile, options: .atomic) } }
+    didSet { if apps != oldValue { isSaved = Record.write(apps, watcher: helper.processIdentifier) } }
   }
+  private var isSaved = true
   private var agents: [pid_t] { apps.filter { $0.value.holder == .agent }.map(\.key) }
   /// Agents' apps that came to the front although they are kept from it.
   private var tookFront: Set<pid_t> = []
@@ -195,15 +225,18 @@ final class Keeper: NSObject {
   /// A place that macOS did not accept. Asking again and again would make the real screen flicker.
   private var refusedPlace: CGPoint?
   private var offAsked = false, lastHidden = Date()
-  private let afterwards = Pipe()
+  /// Its input ends with this process.
+  private let helper = Process(), life = Pipe()
 
   override init() {
     super.init()
-    let helper = Process()
     helper.executableURL = Bundle.main.executableURL
     helper.arguments = ["afterwards"]
-    helper.standardInput = afterwards
+    helper.standardInput = life
     do { try helper.run() } catch { fail("cannot start the helper: \(error.localizedDescription)") }
+    letGo(of: apps)
+    // From here on the helper of the keeper before knows that it is not needed any more.
+    if !Record.write(apps, watcher: helper.processIdentifier) { fail("cannot write \(Record.file.path)") }
     // The guards start before the display and end with the same process, so the display never exists without them.
     for work in [guardPointer, guardFront] {
       let thread = Thread(block: work)
@@ -221,7 +254,6 @@ final class Keeper: NSObject {
     CGDisplayRegisterReconfigurationCallback({ _, change, _ in if !change.contains(.beginConfigurationFlag) { keeper?.place() } }, nil)
     // `ai-display open` always starts a new copy. So whoever opens something in a copy that runs is the owner, or wants to show it to them.
     guard OnOpenInRunningApp({ pid in if self.isAgents(pid) { self.ownerTakes(pid) } }) else { fail("this macOS no longer tells which files the owner opens. See README.md.") }
-    frontChanged()
     Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in self.look() }
   }
 
@@ -235,6 +267,7 @@ final class Keeper: NSObject {
     if neighbor() == nil || CGDisplayIsAsleep(CGMainDisplayID()) != 0 { fail("the owner's screen is off, and macOS adds no display then. Try again when it is on.") }
     let patience = Date() + 60
     while !nothingIsHidden() || !ownerPauses() {
+      giveUsedAppsToOwner(in: &apps)
       if patience < Date() { fail("\(nothingIsHidden() ? ownerIsBusy : hiddenWarning()) Try again later.") }
       usleep(50_000)
     }
@@ -344,7 +377,7 @@ final class Keeper: NSObject {
     guard let display, let desktop = desktop(of: display.displayID) else { return "the AI display has no desktop" }
     guard let start = process(pid)?.start else { return "it is not running" }
     apps[pid] = OpenedApp(start: start, holder: .agent)
-    if savedApps()[pid] == nil { return "cannot write \(appsFile.path)" }
+    if !isSaved { return "cannot write \(Record.file.path)" }
     tookFront.remove(pid)
     starting.withLock { $0[pid] = Date() }
     if SLSProcessAssignToSpace(connection, pid, desktop) != .success { return "macOS did not bind it to the AI display" }
@@ -402,8 +435,6 @@ final class Keeper: NSObject {
     let front = FrontProcess()
     if !isAgents(front) {
       ownerApp = front
-      // What came onto the owner's screen when the AI display went off is theirs as soon as they use it.
-      if apps[app(of: front)]?.holder == .exposed { giveToOwner(front) }
       return
     }
     if ownerAsked.timeIntervalSinceNow > -1 {
@@ -454,6 +485,7 @@ final class Keeper: NSObject {
     if looksWithoutGuard > 12 { fail("the pointer guard stopped, so the AI display went off") }
     place()
     apps = apps.filter { process($0.key)?.start == $0.value.start }
+    giveUsedAppsToOwner(in: &apps)
     if ownerIsPressing() { ownerPressed() }
     for pid in agents {
       // An app that wants attention makes its Dock icon jump on the owner's screen until somebody answers it.
@@ -638,17 +670,16 @@ func objection(to app: URL, with arguments: [String], showsFile: Bool) -> String
   // An editor that does not leave its unsaved text to macOS has files of its own for that. The ones of Microsoft do both.
   let isEditor = documentTypes(app).contains { $0["CFBundleTypeRole"] as? String == "Editor" }, isInstalled = app.path.contains("/Applications/")
   if isEditor && (id.hasPrefix("com.microsoft.") || isInstalled && !id.hasPrefix("com.apple.") && !isDocumentApp(app)) {
-    return "\(name) keeps unsaved text in files of its own, and nobody has tested whether a second copy leaves the text of the owner alone. Read or convert the file with a program that opens no window, for example textutil, qlmanage -t, soffice --headless or a Python library.\(advice)"
+    return "\(name) keeps unsaved text in files of its own, and nobody has tested whether a second copy leaves the text of the owner alone. Read or convert the file with a program that opens no window, for example textutil, qlmanage -t -o <folder>, soffice --headless or a Python library.\(advice)"
   }
   let copies = NSRunningApplication.runningApplications(withBundleIdentifier: id)
   if !copies.isEmpty && (isChromium || bundle?.object(forInfoDictionaryKey: "LSMultipleInstancesProhibited") as? Bool == true) {
     return "\(name) is already open and runs only once, so this would open in that copy. Use ego-browser for web pages and the shell for files.\(advice)"
   }
   let agents = agentsApps()
-  if !showsFile && copies.contains(where: { $0.bundleURL == app && agents[$0.processIdentifier] == nil }) {
-    return "the owner has \(name) open, and a second copy would work on the same data. Only a second copy that shows a file is safe: name the file."
-  }
-  return nil
+  guard copies.contains(where: { $0.bundleURL == app && agents[$0.processIdentifier] == nil }) else { return nil }
+  if isDocumentApp(app) && showsFile { return nil }
+  return "the owner has \(name) open, and a second copy would work on the same data. \(isDocumentApp(app) ? "Only a second copy that shows a file is safe: name the file." : "Do this without the app, or ask the owner.")"
 }
 
 func open(_ arguments: [String]) {
@@ -743,7 +774,7 @@ func printApp(_ pid: pid_t, _ name: String, _ windows: [Window]) {
 func end(_ pid: pid_t, _ app: OpenedApp) {
   func isOpen() -> Bool { process(pid)?.start == app.start }
   for signal in [SIGTERM, SIGKILL] where isOpen() {
-    if agentsApps()[pid] == nil && isOpen() { fail("the owner has \(pid) now, so it stays open") }
+    if agentsApps()[pid] == nil && isOpen() { fail("the owner has \(pid) or may have used it, so it stays open") }
     kill(pid, signal)
     for _ in 0..<100 where isOpen() { usleep(50_000) }
   }
@@ -843,11 +874,16 @@ case "off":
   }
 case "keep": keep()
 case "afterwards":
-  // Runs beside the keeper. The end of its input means that the keeper is gone.
+  // Runs beside the keeper. The end of its input means that the keeper is gone, and the owner sees the windows of the agents' apps.
   _ = readLine()
-  for app in savedApps().keys {
-    SLSProcessAssignToSpace(connection, app, 0)
-    allowFront(app, true)
+  letGo(of: savedApps())
+  while Record.read()?.watcher == getpid() {
+    var apps = savedApps()
+    if !apps.values.contains(where: { $0.holder == .exposed }) { break }
+    let before = apps
+    giveUsedAppsToOwner(in: &apps)
+    if apps != before && !Record.write(apps, watcher: getpid()) { break }
+    usleep(250_000)
   }
 default: print(usage)
 }
