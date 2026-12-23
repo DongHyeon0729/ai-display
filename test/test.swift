@@ -1,7 +1,8 @@
 // Uses the AI display the way agents do, and measures what the owner would notice. Start it with test/run.sh while nobody uses the Mac.
-// It opens only its own test app, TextEdit and a page in ego lite. What it puts on the real display is transparent.
+// It opens only its own two test apps, TextEdit and a page in ego lite. What it puts on the real display is transparent.
 import Cocoa
 
+if Bundle.main.object(forInfoDictionaryKey: "CFBundleDocumentTypes") != nil { DocumentApp.run() }
 if Bundle.main.bundleIdentifier != nil || CommandLine.arguments.contains("window") { TestApp.run() }
 setvbuf(stdout, nil, _IOLBF, 0)
 
@@ -35,7 +36,7 @@ final class TestApp: NSObject, NSApplicationDelegate {
     } else {
       window.makeKeyAndOrderFront(nil)
       // Chromium apps bring themselves to the front like this.
-      for delay in [0, 0.05, 0.5, 3] {
+      for delay in [0, 0.05, 0.5] + (words.contains("transparent") ? [] : [3]) {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { NSRunningApplication.current.activate(options: .activateAllWindows) }
       }
     }
@@ -46,6 +47,52 @@ final class TestApp: NSObject, NSApplicationDelegate {
   @objc private func add() {
     count += 1
     button.title = "count \(count)"
+  }
+}
+
+// MARK: The second test app: macOS keeps the unsaved text of its documents
+
+@objc(TestDocument) final class TestDocument: NSDocument {
+  var text = ""
+  override class var autosavesInPlace: Bool { true }
+  override func makeWindowControllers() {}
+  override func data(ofType type: String) throws -> Data { Data(text.utf8) }
+  override func read(from data: Data, ofType type: String) throws { text = String(decoding: data, as: UTF8.self) }
+}
+
+/// Without a word it prints the texts of its documents and closes them. The words begin with a dash, because an app like this takes others for files.
+final class DocumentApp: NSObject, NSApplicationDelegate {
+  private static let words = UserDefaults.standard
+  private let window = NSWindow(contentRect: NSRect(x: 300, y: 400, width: 480, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+
+  static func run() -> Never {
+    let delegate = DocumentApp()
+    NSApplication.shared.delegate = delegate
+    if words.string(forKey: "agent") == nil { NSApplication.shared.setActivationPolicy(.prohibited) }
+    NSApplication.shared.run()
+    exit(0)
+  }
+
+  func applicationShouldOpenUntitledFile(_ app: NSApplication) -> Bool { false }
+
+  func applicationDidFinishLaunching(_ note: Notification) { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: start) }
+
+  private func start() {
+    let documents = NSDocumentController.shared.documents as! [TestDocument]
+    let texts = documents.map(\.text).sorted().joined(separator: ", ")
+    if let report = DocumentApp.words.string(forKey: "agent") {
+      try! texts.write(toFile: report, atomically: true, encoding: .utf8)
+      window.makeKeyAndOrderFront(nil)
+    } else if let text = DocumentApp.words.string(forKey: "write") {
+      let new = try! NSDocumentController.shared.openUntitledDocumentAndDisplay(false) as! TestDocument
+      new.text = text
+      new.updateChangeCount(.changeDone)
+      new.autosave(withImplicitCancellability: false) { _ in kill(getpid(), SIGKILL) }
+    } else {
+      print(texts)
+      for document in documents { document.close() }
+      exit(0)
+    }
   }
 }
 
@@ -197,12 +244,12 @@ final class Watch {
 
 // MARK: Acting
 
-let testApp = CommandLine.arguments[1], tool = CommandLine.arguments[2], textEdit = "/System/Applications/TextEdit.app"
+let testApp = CommandLine.arguments[1], documentApp = CommandLine.arguments[2], tool = CommandLine.arguments[3], textEdit = "/System/Applications/TextEdit.app"
 let testFile = FileManager.default.temporaryDirectory.appendingPathComponent("ai-display-test.txt").path
-let testedApps = ["AIDisplayTest", "TextEdit", "ego lite"]
+let testedApps = ["AIDisplayTest", "AIDisplayTestDocuments", "TextEdit", "ego lite"]
 let lock = NSLock(), opening = DispatchGroup()
 var started: [pid_t] = []
-setenv("AI_DISPLAY_TEST_APPS", "\(testApp):\(textEdit)", 1)
+setenv("AI_DISPLAY_TEST_APPS", "\(testApp):\(documentApp):\(textEdit)", 1)
 
 func stop(_ message: String) -> Never {
   print(message)
@@ -230,6 +277,14 @@ func open(_ arguments: String...) -> pid_t {
   guard let pid else { stop("could not open: \(text)") }
   return pid
 }
+
+/// Ends an app of an agent. Answers whether it is gone.
+@discardableResult func end(_ pid: pid_t) -> Bool {
+  run([tool, "close", "\(pid)"])
+  return kill(pid, 0) != 0
+}
+
+func isListed(_ pid: pid_t) -> Bool { run([tool, "list"]).contains("pid \(pid) ") }
 
 /// Opens a window that nobody can see without the tool, the way a program of the owner does.
 func ownersWindow(_ look: String = "transparent", at x: Int, _ y: Int) -> pid_t {
@@ -277,7 +332,7 @@ func check(_ item: String, _ good: Bool, _ measured: String) {
 /// One agent in the test app: types its own name, clicks three times on the button and twice on its place in the window, and takes a picture.
 func agentInTestApp(_ name: String) -> String? {
   let pid = open(testApp)
-  defer { kill(pid, SIGTERM) }
+  defer { end(pid) }
   let first = tree(pid)
   _ = orca("type-text", pid, "--element-index", element("text field", in: first), "--text", "I am \(name)", "--no-screenshot")
   for _ in 0..<3 { _ = orca("click", pid, "--element-index", element("button count", in: first), "--no-screenshot") }
@@ -291,11 +346,23 @@ func agentInTestApp(_ name: String) -> String? {
 func agentInTextEdit() -> String? {
   try! "first line\n".write(toFile: testFile, atomically: true, encoding: .utf8)
   let pid = open("-a", "TextEdit", testFile)
-  defer { kill(pid, SIGTERM) }
+  defer { end(pid) }
   _ = orca("type-text", pid, "--element-index", element("text entry area", in: tree(pid)), "--text", "typed by an agent", "--no-screenshot")
   _ = orca("hotkey", pid, "--key", "CmdOrCtrl+S", "--no-screenshot")
   let saved = wait(3) { (try? String(contentsOfFile: testFile, encoding: .utf8))?.contains("typed by an agent") == true }
   return saved == nil ? "TextEdit did not save the typed line" : nil
+}
+
+/// The owner has text in a document app that they did not save. An agent opens a file in the same app and types nothing.
+func agentInDocumentApp() -> String? {
+  func owner(_ words: String...) -> String { run([documentApp + "/Contents/MacOS/AIDisplayTest"] + words).trimmingCharacters(in: .whitespacesAndNewlines) }
+  let file = testFile + "-file", report = testFile + "-report"
+  try! "the file".write(toFile: file, atomically: true, encoding: .utf8)
+  _ = owner("-write", "the owner's text")
+  let pid = open("-a", documentApp, file, "--args", "-agent", report)
+  end(pid)
+  let agent = (try? String(contentsOfFile: report, encoding: .utf8)) ?? "", later = owner()
+  return agent == "the file" && later == "the owner's text" ? nil : "the agent's copy had open: \(agent). The owner found later: \(later)"
 }
 
 func agentInBrowser() -> String? {
@@ -365,6 +432,48 @@ func appleMenu(step: Double, times: Int, pause: UInt32) -> Bool {
   return opened
 }
 
+/// Opens a file like a click in a mail does: macOS chooses the copy of the app that already runs, and brings it to the front.
+func openLikeOwner(_ file: String, in app: String) {
+  let configuration = NSWorkspace.OpenConfiguration()
+  configuration.addsToRecentItems = false
+  NSWorkspace.shared.open([URL(fileURLWithPath: file)], withApplicationAt: URL(fileURLWithPath: app), configuration: configuration)
+}
+
+/// Clicks the icon of an app in the Dock. A hidden Dock comes up when the pointer pushes against its edge.
+func clickInDock(_ name: String) {
+  func get(_ element: AXUIElement, _ attribute: String) -> AnyObject? {
+    var value: AnyObject?
+    AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
+    return value
+  }
+  let dock = AXUIElementCreateApplication(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock")[0].processIdentifier)
+  let icons = (get(dock, kAXChildrenAttribute) as? [AXUIElement] ?? []).flatMap { get($0, kAXChildrenAttribute) as? [AXUIElement] ?? [] }
+  guard let icon = icons.first(where: { get($0, kAXTitleAttribute) as? String == name }) else { return }
+  var last = CGPoint.zero
+  _ = wait(4) {
+    var place = CGPoint.zero, size = CGSize.zero
+    guard let point = get(icon, kAXPositionAttribute), let area = get(icon, kAXSizeAttribute) else { return true }
+    AXValueGetValue(point as! AXValue, .cgPoint, &place)
+    AXValueGetValue(area as! AXValue, .cgSize, &size)
+    let middle = CGPoint(x: place.x + size.width / 2, y: place.y + size.height / 2)
+    let nearest = CGPoint(x: min(max(middle.x, real.minX), real.maxX - 1), y: min(max(middle.y, real.minY), real.maxY - 1))
+    CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: nearest, mouseButton: .left)!.post(tap: .cghidEventTap)
+    usleep(100_000)
+    defer { last = middle }
+    return middle == last && middle == nearest
+  }
+  click()
+}
+
+/// Whether macOS lets this app to the front. The app of the owner gets the front back.
+func canComeToFront(_ pid: pid_t) -> Bool {
+  let owner = FrontProcess(), window = windows(.optionOnScreenOnly).first { $0.pid == owner && $0.layer == 0 }?.id ?? 0
+  BringToFront(pid, 0)
+  let came = wait(1) { FrontProcess() == pid } != nil
+  BringToFront(owner, CGWindowID(window))
+  return came
+}
+
 // MARK: The test
 
 let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!)
@@ -407,21 +516,21 @@ var problems: [String] = [], waitedToStart = false
 _ = ownersWindow(at: 0, -200)
 let watch = Watch(), hiddenAtStart = hideWindow()
 let shownAtStart = longestOnReal(hiddenAtStart) {
-  DispatchQueue.concurrentPerform(iterations: 5) { i in
-    if i == 4 {
+  DispatchQueue.concurrentPerform(iterations: 6) { i in
+    if i == 5 {
       sleep(3)
       waitedToStart = displays().count == before.displays.count
       kill(hiddenAtStart, SIGTERM)
       return
     }
-    let problem = [{ agentInTestApp("red") }, { agentInTestApp("blue") }, agentInTextEdit, agentInBrowser][i]()
+    let problem = [{ agentInTestApp("red") }, { agentInTestApp("blue") }, agentInTextEdit, agentInDocumentApp, agentInBrowser][i]()
     lock.withLock { problems += problem.map { [$0] } ?? [] }
   }
 }
 watch.stop()
 check("1 not visible", watch.longest.isEmpty, "longest time on the real display: \(testedApps.map { "\($0) \(ms(watch.longest[$0] ?? 0))" }.joined(separator: ", ")) (looked every 5 ms, longest gap \(ms(watch.longestGap))), a frame reached over the shared corner, where macOS does not draw it, for \(ms(watch.overTheEdge))")
-check("2 no interruption", watch.fronts.isEmpty && watch.keyboard.count < 2 && watch.pointerMoves == 0, "other apps in front \(watch.fronts.count) times for \(ms(watch.away)) \(watch.fronts), keyboard \(watch.keyboard.isEmpty ? "not measured, this terminal has no accessibility right" : "with \(watch.keyboard.joined(separator: ", "))"), pointer moved \(watch.pointerMoves) times")
-check("3 usable, 5 shared", problems.isEmpty, problems.isEmpty ? "four agents at once opened, typed, clicked and took pictures" : problems.joined(separator: "\n"))
+check("2 no interruption", watch.fronts.isEmpty && watch.keyboard.count == 1 && watch.pointerMoves == 0, "other apps in front \(watch.fronts.count) times for \(ms(watch.away)) \(watch.fronts), keyboard \(watch.keyboard.isEmpty ? "not measured, this terminal has no accessibility right" : "with \(watch.keyboard.joined(separator: ", "))"), pointer moved \(watch.pointerMoves) times")
+check("3 usable, 5 shared", problems.isEmpty, problems.isEmpty ? "five agents at once opened, typed, clicked and took pictures, and the unsaved text of the owner stayed out of their copy" : problems.joined(separator: "\n"))
 
 check("6 turning on", waitedToStart && shownAtStart == 0, hiddenWindow(waitedToStart, shownAtStart))
 let whileOn = compare(layout())
@@ -441,16 +550,27 @@ _ = wait(5) { windows(.optionOnScreenOnly).contains { $0.pid == stray && !$0.fra
 let rescued = wait(2) { isOnReal(stray) }
 kill(stray, SIGTERM)
 let control = Watch(), asking = open(testApp, "--args", "transparent"), front = FrontProcess()
+func isOnTop() -> Bool { windows(.optionOnScreenOnly).first { $0.layer == 0 && $0.frame.intersects(real) }?.pid == asking }
+func take() -> Double? {
+  run([tool, "take", "\(asking)"])
+  return wait(2) { !isOnReal(asking) && isListed(asking) }
+}
 run([tool, "show", "\(asking)"])
-let shown = wait(2) { windows(.optionOnScreenOnly).first { $0.layer == 0 && $0.frame.intersects(real) }?.pid == asking }
+let shown = wait(2, until: isOnTop)
 usleep(300_000)
-let keyboardStayed = FrontProcess() == front && (keyboardApp() ?? front) == front
-run([tool, "take", "\(asking)"])
-let taken = wait(2) { !isOnReal(asking) }
-kill(asking, SIGTERM)
+let keyboardStayed = FrontProcess() == front && keyboardApp() == front, taken = take()
 control.stop()
 if control.longest["AIDisplayTest"] == nil { stop("The watch of check 1 does not see a window that is on the real display.") }
 check("4 the owner's windows", rescued != nil && shown != nil && keyboardStayed && taken != nil, "a window of the owner's own app that opened on the AI display was on the real one after \(ms(rescued)). `show` put a window on top of the real display after \(ms(shown)), which had the keyboard for \(ms(control.away)) and then \(keyboardStayed ? "gave it back" : "KEPT IT"). `take` took it back after \(ms(taken))")
+
+func isOwners() -> Bool { isOnTop() && FrontProcess() == asking && !isListed(asking) }
+openLikeOwner(testFile, in: testApp)
+let opened = wait(2, until: isOwners), takenAgain = take()
+clickInDock("AIDisplayTest")
+let clicked = wait(2, until: isOwners), refused = !end(asking), closed = take() != nil && end(asking)
+CGWarpMouseCursorPosition(pointerBefore)
+CGAssociateMouseAndMouseCursorPosition(1)
+check("4 the owner takes an app", opened != nil && takenAgain != nil && clicked != nil && refused && closed, "a file that the owner opened in the agents' app was in front of them after \(ms(opened)), the app after a click in the Dock \(ms(clicked)). `close` \(refused ? "refused then" : "ENDED IT"), and \(closed ? "ended it" : "DID NOT END IT") when an agent had it again")
 
 var earlier: pid_t?
 for way in ["off", "kill -9"] {
@@ -458,7 +578,10 @@ for way in ["off", "kill -9"] {
   let left = open("-a", testApp, testFile, "--args", "transparent")
   if let earlier {
     sleep(1)
-    check("6 on again", isOnReal(earlier), "the window of the round before \(isOnReal(earlier) ? "stayed on the real display" : "WENT BACK to the AI display")")
+    let stayed = isOnReal(earlier) && isListed(earlier)
+    run([tool, "take", "\(earlier)"])
+    let taken = wait(2) { !isOnReal(earlier) }, closed = end(earlier)
+    check("6 on again", stayed && taken != nil && closed, "the window of the round before \(stayed ? "stayed on the real display and in the list" : "WAS MOVED OR FORGOTTEN"), `take` took it back after \(ms(taken)), and `close` \(closed ? "ended it" : "DID NOT END IT")")
   }
   earlier = left
   if way == "off" {
@@ -477,8 +600,8 @@ for way in ["off", "kill -9"] {
   let gone = wait(60) { displays().count == before.displays.count }
   _ = wait(2) { isOnReal(left) }
   sleep(1)
-  let after = compare(layout()), safe = isOnReal(left)
-  check("6 after \(way)", gone != nil && after.0 && safe, "the AI display was gone after \(ms(gone)), \(after.1), the agents' window \(safe ? "is on the real display" : "IS LOST")")
+  let after = compare(layout()), safe = isOnReal(left) && isListed(left), free = canComeToFront(left)
+  check("6 after \(way)", gone != nil && after.0 && safe && free, "the AI display was gone after \(ms(gone)), \(after.1), the agents' window \(safe ? "is on the real display and in the list" : "IS LOST") and \(free ? "can" : "CANNOT") come to the front")
 }
 for pid in started { kill(pid, SIGTERM) }
 exit(failed ? 1 : 0)
