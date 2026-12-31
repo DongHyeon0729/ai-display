@@ -683,12 +683,14 @@ func isDocumentApp(_ app: URL) -> Bool {
 func newerMacOS(for app: URL) -> String? {
   let bundle = Bundle(url: app)
   var needed = [bundle?.object(forInfoDictionaryKey: "LSMinimumSystemVersion") as? String].compactMap { $0 }
-  _ = macho_best_slice(bundle?.executablePath ?? "") { program, _, _ in
-    var next = UnsafeRawPointer(program) + MemoryLayout<mach_header_64>.size
-    for _ in 0..<program.pointee.ncmds {
-      let command = next.load(as: build_version_command.self)
+  _ = macho_best_slice(bundle?.executablePath ?? "") { program, _, size in
+    // A damaged program can name more commands than it has, or one without a length.
+    var next = MemoryLayout<mach_header_64>.size
+    let end = min(next + Int(program.pointee.sizeofcmds), size)
+    while next + MemoryLayout<build_version_command>.size <= end {
+      let command = UnsafeRawPointer(program).loadUnaligned(fromByteOffset: next, as: build_version_command.self)
       if command.cmd == LC_BUILD_VERSION && command.platform == PLATFORM_MACOS { needed.append("\(command.minos >> 16).\(command.minos >> 8 & 0xFF).\(command.minos & 0xFF)") }
-      next += Int(command.cmdsize)
+      next += max(Int(command.cmdsize), MemoryLayout<load_command>.size)
     }
   }
   return needed.first { version in
@@ -745,7 +747,7 @@ func open(_ arguments: [String]) {
   let name = app.deletingPathExtension().lastPathComponent
   // macOS would refuse the app too, but in a window on the owner's screen, and once more for every try.
   if let version = newerMacOS(for: app) {
-    fail("\(name) needs macOS \(version), and this Mac has an older one, so it cannot run here. If you built it, build it for an older macOS, for example with: swiftc -target $(uname -m)-apple-macos13")
+    fail("\(name) needs macOS \(version), and this Mac has an older one, so it cannot run here. If you built it, lower LSMinimumSystemVersion in its Info.plist and build the program for an older macOS, for example with: swiftc -target $(uname -m)-apple-macos13")
   }
   // Tests set this to the only apps they may start, so a mistake in a test cannot start an app of the owner.
   if let allowed = ProcessInfo.processInfo.environment["AI_DISPLAY_TEST_APPS"], !allowed.split(separator: ":").contains(Substring(app.path)) {
