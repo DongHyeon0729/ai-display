@@ -1,69 +1,71 @@
-# AI 작업 화면
+# ai-display
 
-AI가 여는 창을 내 화면 대신 **AI 전용 가상 모니터**에 표시하는 Mac용 도구입니다.
+**English** | [한국어](README.ko.md)
 
-![왼쪽 내 화면에서는 하던 일을 계속하고, AI의 창은 오른쪽 AI 작업 화면에만 나타난다](docs/overview.svg)
+A tool for Mac that puts the windows your AI agent opens on **a virtual monitor of its own** instead of your screen.
 
-## 설치
+![You keep working on your screen on the left. The windows of the AI appear only on the AI display on the right.](docs/overview.svg)
 
-AI에게 이렇게 요청하면 됩니다.
+## Install
+
+Ask your AI agent:
 
 ```text
-https://github.com/DongHyeon0729/ai-display 의 README를 읽고 설치한 뒤, 규칙을 내 전역 지침에 추가해 줘.
+Read the README of https://github.com/DongHyeon0729/ai-display, install it, and add its rules to my global instructions.
 ```
 
-직접 설치하려면 다음 두 단계를 따릅니다.
+To install it yourself, follow these two steps.
 
-### 1. 터미널에서 실행
+### 1. Run this in Terminal
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/DongHyeon0729/ai-display/main/install.sh | bash
 ```
 
-### 2. AI에게 규칙 알려 주기
+### 2. Give your AI the rules
 
-아래 내용을 Claude Code는 `~/.claude/CLAUDE.md`에, Codex는 `~/.codex/AGENTS.md`에 추가합니다.
+Add the text below to `~/.claude/CLAUDE.md` for Claude Code, or to `~/.codex/AGENTS.md` for Codex.
 
 <details>
-<summary>규칙 펼치기</summary>
+<summary>Show the rules</summary>
 
 ```md
-## 화면 지침
+## Screen rules
 
-AI가 여는 창은 사용자의 화면 대신 가상 모니터에 표시한다. 처음 사용하기 전에 `ai-display`를 실행해 사용법을 확인한다.
+Windows that the AI opens go to a virtual monitor instead of the user's screen. Before the first use, run `ai-display` to see its commands.
 
-- 앱과 파일은 `ai-display open`으로 열고, 사용이 끝나면 `ai-display close`로 종료한다. `open`, `osascript`, 앱 내부의 실행 파일로 열지 않는다. 실패하면 오류의 안내를 따르고, 안내가 없으면 보고한다.
-- 스스로 창을 여는 프로그램은 창 없이 실행한다(예: `BROWSER=none`, `--no-open`, headless).
-- 직접 연 창만 조작한다. `orca` 명령이 있으면 `orca computer`를 사용하고, `--restore-window`는 사용하지 않는다. `ai-display list`에 없는 앱은 사용자가 가져간 것이므로 조작하지 않는다.
-- `ego-browser` 명령이 있으면 웹 페이지와 HTML 파일은 항상 `ai-display browser && ego-browser ...`로 연다.
-- 허용, 비밀번호, 로그인, 결제, 데이터 접근이나 전송 동의를 묻는 창에는 응답하지 않는다. `ai-display show`로 사용자의 화면에 표시하고, 무엇을 묻는지 알린 뒤 기다린다. 사용자가 응답하면 `ai-display take`로 다시 가져온다. `ego-browser`의 페이지는 `await task.handOff()`를 호출한 뒤 `ai-display show browser`로 표시한다.
-- 사용자가 보여 달라고 요청한 것은 `open`으로 연다. `ai-display off`는 사용자가 요청할 때만 실행한다.
+- Open apps and files with `ai-display open`, and end them with `ai-display close` when you are done. Do not open them with `open`, `osascript`, or the executable inside an app. If it fails, follow the instructions in the error. If the error has none, report it.
+- Run programs that open windows by themselves without a window (for example `BROWSER=none`, `--no-open`, or headless).
+- Control only the windows that you opened. If the `orca` command exists, use `orca computer`, and never use `--restore-window`. An app that is not in `ai-display list` was taken by the user, so do not control it.
+- If the `ego-browser` command exists, always open web pages and HTML files with `ai-display browser && ego-browser ...`.
+- Do not answer windows that ask for permission, a password, a login, a payment, or consent to access or send data. Put them on the user's screen with `ai-display show`, say what they ask, and wait. After the user answers, take the app back with `ai-display take`. For a page in `ego-browser`, call `await task.handOff()` and then run `ai-display show browser`.
+- When the user asks to see something, open it with `open`. Run `ai-display off` only when the user asks for it.
 ```
 
 </details>
 
-## 사용
+## Use
 
-평소처럼 AI에게 일을 시키면 됩니다. 가상 모니터는 필요할 때 자동으로 켜지고 꺼집니다.
+Give your AI work as usual. The virtual monitor turns on and off by itself.
 
-| 하고 싶은 일 | 방법 |
+| To do this | Do this |
 | --- | --- |
-| AI가 연 창 가져오기 | Dock에서 그 앱을 클릭. 그때부터 AI는 조작하지 않습니다. |
-| AI가 연 창 목록 보기 | `ai-display list` |
-| 가상 모니터 끄기 | `ai-display off` |
-| 업데이트 | 설치 명령을 다시 실행 |
-| 삭제 | 1. 전역 지침에서 규칙을 삭제<br>2. `ai-display off`를 실행하고, `ai-display list`에 `off`가 표시될 때까지 대기<br>3. `rm -rf ~/.local/share/ai-display ~/.local/bin/ai-display` |
+| Take over a window that the AI opened | Click the app in the Dock. From then on, the AI leaves it alone. |
+| See which windows the AI opened | `ai-display list` |
+| Turn off the virtual monitor | `ai-display off` |
+| Update | Run the install command again. |
+| Uninstall | 1. Delete the rules from your global instructions.<br>2. Run `ai-display off`, and wait until `ai-display list` shows `off`.<br>3. `rm -rf ~/.local/share/ai-display ~/.local/bin/ai-display` |
 
-## 필요한 것
+## Requirements
 
-| 항목 | 설명 |
+| Item | Notes |
 | --- | --- |
-| macOS 13 이상 | macOS 27.3, Apple Silicon에서만 작동을 확인했습니다. |
-| Apple 개발 도구 | 없으면 설치 명령이 안내합니다. |
-| [Orca](https://github.com/stablyai/orca) (권장) | AI가 창을 클릭하고 글자를 입력합니다. |
-| [ego lite](https://github.com/citrolabs/ego-lite) (선택) | AI가 웹 페이지를 사용합니다. |
+| macOS 13 or later | Tested only on macOS 27.3 with Apple silicon. |
+| Apple's command line developer tools | If they are missing, the install command opens Apple's installer. |
+| [Orca](https://github.com/stablyai/orca) (recommended) | Lets the AI click and type in windows. |
+| [ego lite](https://github.com/citrolabs/ego-lite) (optional) | Lets the AI use web pages. |
 
 > [!WARNING]
-> Apple이 공개하지 않은 macOS 기능을 사용하므로, macOS를 업데이트하면 작동하지 않을 수 있습니다. 그때는 [이슈](https://github.com/DongHyeon0729/ai-display/issues)로 알려 주십시오.
+> This tool uses parts of macOS that Apple does not document, so a macOS update can break it. If that happens, please [open an issue](https://github.com/DongHyeon0729/ai-display/issues).
 
-주의할 점은 [자세한 안내](docs/details.md)에 있습니다. 라이선스는 [MIT](LICENSE)입니다.
+[More details](docs/details.md) lists what to watch out for. The license is [MIT](LICENSE).

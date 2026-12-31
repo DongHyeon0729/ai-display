@@ -1,47 +1,49 @@
-# 자세한 안내
+# More details
 
-설치와 기본 사용법은 [README](../README.md)에 있습니다.
+**English** | [한국어](details.ko.md)
 
-## 켜지고 꺼지는 때
+The [README](../README.md) covers installation and basic use.
 
-AI가 창을 열 때 가상 모니터가 자동으로 생성되고, AI가 연 앱이 모두 종료된 뒤 10분이 지나면 자동으로 제거됩니다.
+## When it turns on and off
 
-## 사용자가 응답할 창
+The virtual monitor appears when the AI opens a window. It goes away 10 minutes after the last app that the AI opened has ended.
 
-허용, 비밀번호, 로그인, 결제 창과 인터넷에서 받은 파일을 열어도 되는지 묻는 창은 사용자의 모니터에 표시됩니다. AI는 이런 창에 응답하지 않고 사용자를 기다립니다. 웹 페이지가 로그인을 요구하면 ego lite가 맨 앞에 표시됩니다. 창의 오른쪽 위에 있는 노란 숫자를 클릭하면 그 페이지가 나타납니다.
+## Windows that you answer
 
-## AI가 연 창을 확인하는 방법
+Windows that ask for permission, a password, a login, or a payment appear on your monitor. So do windows that ask whether to open a file from the internet. The AI does not answer them. It waits for you. When a web page asks for a login, ego lite comes to the front. Click the yellow number at the top right of its window to see that page.
 
-Dock에서 그 앱의 아이콘을 클릭합니다. 창이 사용자의 모니터로 이동하고, 그때부터 사용자의 앱이 됩니다. 방금 시작된 앱은 반응하지 않을 수 있습니다. 몇 초 뒤에 다시 클릭합니다.
+## See a window that the AI opened
 
-사용자가 연 파일을 macOS가 AI의 앱에 전달하는 경우에도 같습니다. 그 앱이 사용자의 모니터로 이동합니다. 파일이 나타나지 않으면 Dock에서 그 앱을 클릭합니다.
+Click the icon of the app in the Dock. Its windows move to your monitor, and from then on the app is yours. An app that has just started may not react. Click it again after a few seconds.
 
-이렇게 가져온 앱에서 새 문서를 작성하면 저장하십시오. 저장하지 않은 새 문서는 Mac을 재시동하면 삭제됩니다.
+The same happens when macOS hands a file that you opened to an app of the AI. That app moves to your monitor. If the file does not appear, click the app in the Dock.
 
-## 끄는 방법
+If you write a new document in an app that you took this way, save it. An unsaved new document is deleted when the Mac restarts.
 
-AI에게 "가상 모니터를 꺼 줘"라고 요청하거나, 터미널에서 `ai-display off`를 실행합니다. 가상 모니터가 제거되고, 열려 있던 창은 사용자의 모니터로 이동합니다. 다른 방법으로 제거하지 마십시오. 도구를 강제 종료하면 AI가 연 앱이 맨 앞으로 나오지 못할 수 있습니다.
+## Turn it off
 
-다른 AI가 화면 밖에 숨긴 창이 있으면, 그 창이 사용자의 모니터에 나타나지 않도록 창이 없어질 때까지 기다린 뒤에 제거됩니다.
+Ask your AI to "turn off the virtual monitor", or run `ai-display off` in Terminal. The virtual monitor goes away, and the open windows move to your monitor. Do not remove it any other way. If you force the tool to quit, the apps that the AI opened may not be able to come to the front.
 
-사용자의 모니터가 모두 꺼지거나 Mac이 잠자기에 들어가면 가상 모니터도 바로 제거됩니다. AI가 연 앱은 종료되지 않고, 창은 다음에 켜지는 사용자의 모니터에 표시됩니다. 그 창을 사용하면 그때부터 사용자의 앱이 되고, 사용하지 않으면 AI가 다시 가져가거나 종료합니다.
+If another AI keeps a window hidden off screen, the tool waits until that window is gone, so that it does not appear on your monitor.
 
-지금 AI가 어떤 창을 열었는지는 `ai-display list`로 확인합니다.
+The virtual monitor also goes away at once when all your monitors turn off or the Mac goes to sleep. The apps that the AI opened keep running, and their windows appear on the next monitor of yours that turns on. If you use such a window, the app becomes yours. If you do not, the AI takes it back or ends it.
 
-## 알아 둘 점
+Run `ai-display list` to see which windows the AI has open now.
 
-- 시스템 설정의 "데스크탑 및 Dock"에서 "각각의 Spaces가 있는 디스플레이"가 켜져 있어야 합니다. 기본값은 켜짐입니다.
-- 가상 모니터가 켜지거나 꺼지는 순간에는 포인터가 0.2초 정도 멈출 수 있습니다. 그래서 사용자가 3초 동안 마우스와 키보드를 사용하지 않을 때 켜지고 꺼집니다. 1분 동안 그런 때가 없으면 AI는 창을 열지 않고 나중에 다시 시도합니다.
-- 사용자의 모니터가 꺼져 있으면 가상 모니터가 켜지지 않습니다. AI는 창이 필요한 일을 모니터가 켜진 뒤에 합니다.
-- AI가 연 앱도 Dock에 아이콘이 표시됩니다. 모르는 앱이 계속 남아 있으면 클릭한 뒤 종료합니다.
-- AI가 연 파일도 그 앱과 Apple 메뉴의 "최근 사용" 목록에 표시됩니다.
-- Word, Excel, PowerPoint, 한글, Visual Studio Code 같은 편집기는 AI가 열지 못합니다. 이런 앱은 저장하지 않은 글을 스스로 보관하며, AI가 두 번째로 열어도 사용자의 글이 안전한지 확인하지 않았습니다.
-- 사용자가 열어 둔 앱은 AI가 하나 더 열지 못합니다. 텍스트 편집기와 미리보기 같은 문서 앱으로 파일을 여는 것만 예외입니다.
-- 사용자의 창을 단축키로 가상 모니터에 이동하면 바로 사용자의 모니터로 돌아옵니다. AI를 Orca 밖에서 실행한 경우에는 그 앱의 다른 데스크탑에 있던 창도 함께 돌아옵니다.
-- 닫혀 있던 ego lite는 AI가 웹 페이지를 사용할 때 창 없이 실행됩니다. Dock에서 ego lite를 클릭하면 평소처럼 창이 열립니다.
-- 화면 전체 캡처(Cmd+Shift+3)는 가상 모니터의 사진도 한 장 저장합니다.
-- Keynote의 슬라이드 쇼가 가상 모니터에 표시될 수 있습니다. 발표하기 전에 AI에게 "가상 모니터를 꺼 줘"라고 요청하거나, 터미널에서 `ai-display off`를 실행하십시오.
-- AI가 연 앱이 알림 창을 표시하면 사용자의 모니터에 Dock이 1초 정도 나타납니다.
-- 사용자의 확인이 필요한 창이 다른 데스크탑에 있거나 사용자가 전체 화면 앱을 사용하는 중이면, 화면이 그 창이 있는 데스크탑으로 전환됩니다.
-- Apple이 공개하지 않은 macOS 기능을 사용합니다. 업데이트로 그 기능이 변경되면 창을 열지 않고 오류로 중단합니다. 예외가 하나 있습니다. 사용자가 연 파일을 AI의 앱에서 감지하는 기능은 변경되어도 오류가 표시되지 않고, 파일이 나타나지 않습니다.
-- macOS를 업데이트한 뒤에는 `~/.local/share/ai-display/test/run.sh --now`로 점검할 수 있습니다. Orca와 ego lite가 필요하고, 실행하는 동안 2분 정도 Mac을 사용하지 않아야 합니다.
+## Good to know
+
+- "Displays have separate Spaces" must be on in System Settings, under "Desktop & Dock". It is on by default.
+- The pointer can stop for about 0.2 seconds when the virtual monitor turns on or off. That is why it turns on and off only after you have not touched the mouse or keyboard for 3 seconds. If there is no such pause for 1 minute, the AI opens no window and tries again later.
+- The virtual monitor does not turn on while your monitors are off. The AI does work that needs a window after they turn on.
+- Apps that the AI opened also have an icon in the Dock. If an app that you do not know stays there, click it and quit it.
+- Files that the AI opened also appear in the recent items of the app and of the Apple menu.
+- The AI cannot open editors such as Word, Excel, PowerPoint, Hancom Hangul, and Visual Studio Code. They store unsaved text on their own, and it is not known whether your text is safe when the AI opens a second copy.
+- The AI cannot open a second copy of an app that you have open. The only exception is opening a file in a document app such as TextEdit or Preview.
+- If you move your own window to the virtual monitor with a keyboard shortcut, it comes straight back to your monitor. If the AI runs outside Orca, the windows of that app on your other desktops come back with it.
+- If ego lite is closed, it runs without a window while the AI uses web pages. Click ego lite in the Dock to open its window as usual.
+- A screenshot of the whole screen (Cmd+Shift+3) also saves a picture of the virtual monitor.
+- A Keynote slideshow can appear on the virtual monitor. Before you present, ask your AI to "turn off the virtual monitor", or run `ai-display off` in Terminal.
+- When an app that the AI opened shows an alert, the Dock appears on your monitor for about 1 second.
+- If a window that needs your answer is on another desktop, or you are using a full-screen app, your screen switches to the desktop with that window.
+- The tool uses parts of macOS that Apple does not document. If an update changes them, the tool stops with an error instead of opening a window. There is one exception. If the part that detects files you open in an app of the AI changes, no error appears, and the file does not appear either.
+- After a macOS update, you can check the tool with `~/.local/share/ai-display/test/run.sh --now`. The check needs Orca and ego lite, and nobody may use the Mac for about 2 minutes while it runs.
