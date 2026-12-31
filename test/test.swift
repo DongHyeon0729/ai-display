@@ -482,6 +482,14 @@ func clickInDock(_ name: String) {
 
 // MARK: The test
 
+// These apps are not in AI_DISPLAY_TEST_APPS, so the tool never starts them, also when this check fails.
+let refusals = ["ThisMacOS": "a test may not start", "NewerInfo": "needs macOS 99.0", "NewerProgram": "needs macOS 99.0"].map { app, reason in
+  let answer = run([tool, "open", "-a", testApp.replacingOccurrences(of: "AIDisplayTest.app", with: "AIDisplayTest\(app).app")])
+  return (app: app, good: answer.contains(reason), answer: answer.trimmingCharacters(in: .newlines))
+}
+check("7 apps for a newer macOS", refusals.allSatisfy(\.good), refusals.allSatisfy(\.good) ? "refused before macOS could show a window about them, and an app for exactly this macOS was not" : refusals.filter { !$0.good }.map { "\($0.app): \($0.answer)" }.joined(separator: "\n"))
+if CommandLine.arguments.contains("--refusals") { exit(failed ? 1 : 0) }
+
 let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!)
 if idle < 60 && !CommandLine.arguments.contains("--now") { stop("Somebody uses this Mac. Try again when nobody has touched it for a minute.") }
 if !run([tool, "list"]).hasPrefix("off") { stop("The AI display is in use. Try again when `ai-display list` prints off.") }
