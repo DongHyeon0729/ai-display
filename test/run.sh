@@ -24,9 +24,12 @@ app AIDisplayTest local.ai-display.test
 app AIDisplayTestDocuments local.ai-display.test.documents '
 <key>CFBundleDocumentTypes</key><array><dict><key>CFBundleTypeRole</key><string>Editor</string><key>NSDocumentClass</key><string>TestDocument</string>
 <key>LSItemContentTypes</key><array><string>public.data</string></array></dict></array>'
-app AIDisplayTestThisMacOS local.ai-display.test.this "<key>LSMinimumSystemVersion</key><string>$(sw_vers -productVersion)</string>"
-app AIDisplayTestNewerInfo local.ai-display.test.newer-info '<key>LSMinimumSystemVersion</key><string>99.0</string>'
+this=$(sw_vers -productVersion)
+IFS=. read -r major minor patch <<< "$this"
+next=$major.${minor:-0}.$((${patch:-0} + 1))
+app AIDisplayTestThisMacOS local.ai-display.test.this "<key>LSMinimumSystemVersion</key><string>$this</string>"
+app AIDisplayTestNewerInfo local.ai-display.test.newer-info "<key>LSMinimumSystemVersion</key><string>$next</string>"
 app AIDisplayTestNewerProgram local.ai-display.test.newer-program '<key>LSMinimumSystemVersion</key><string>13.0</string>'
 newer=$out/AIDisplayTestNewerProgram.app/Contents/MacOS/AIDisplayTest
-vtool -set-build-version macos 99.0 99.0 -replace -output "$newer" "$newer" 2> /dev/null || exit 1
+vtool -set-build-version macos "$next" "$next" -replace -output "$newer" "$newer" 2> /dev/null || exit 1
 exec "$out/test" "$out/AIDisplayTest.app" "$out/AIDisplayTestDocuments.app" "$here/ai-display" "$@"

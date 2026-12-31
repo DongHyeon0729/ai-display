@@ -483,7 +483,8 @@ func clickInDock(_ name: String) {
 // MARK: The test
 
 // These apps are not in AI_DISPLAY_TEST_APPS, so the tool never starts them, also when this check fails.
-let refusals = ["ThisMacOS": "a test may not start", "NewerInfo": "needs macOS 99.0", "NewerProgram": "needs macOS 99.0"].map { app, reason in
+let this = ProcessInfo.processInfo.operatingSystemVersion, next = "needs macOS \(this.majorVersion).\(this.minorVersion).\(this.patchVersion + 1),"
+let refusals = ["ThisMacOS": "a test may not start", "NewerInfo": next, "NewerProgram": next].map { app, reason in
   let answer = run([tool, "open", "-a", testApp.replacingOccurrences(of: "AIDisplayTest.app", with: "AIDisplayTest\(app).app")])
   return (app: app, good: answer.contains(reason), answer: answer.trimmingCharacters(in: .newlines))
 }
