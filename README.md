@@ -48,17 +48,18 @@ AI가 여는 창은 사용자의 화면 대신 가상 모니터에 표시한다.
 
 | 하고 싶은 일 | 방법 |
 | --- | --- |
-| AI가 연 창 보기 | Dock에서 그 앱을 클릭 |
+| AI가 연 창 가져오기 | Dock에서 그 앱을 클릭. 그때부터 AI는 조작하지 않습니다. |
 | AI가 연 창 목록 보기 | `ai-display list` |
 | 가상 모니터 끄기 | `ai-display off` |
 | 업데이트 | 설치 명령을 다시 실행 |
-| 삭제 | `ai-display off`로 끈 뒤 `rm -rf ~/.local/share/ai-display ~/.local/bin/ai-display` |
+| 삭제 | 1. 전역 지침에서 규칙을 삭제<br>2. `ai-display off`를 실행하고, `ai-display list`에 `off`가 표시될 때까지 대기<br>3. `rm -rf ~/.local/share/ai-display ~/.local/bin/ai-display` |
 
 ## 필요한 것
 
-| | 용도 |
+| 항목 | 설명 |
 | --- | --- |
 | macOS 13 이상 | macOS 27.3, Apple Silicon에서만 작동을 확인했습니다. |
+| Apple 개발 도구 | 없으면 설치 명령이 안내합니다. |
 | [Orca](https://github.com/stablyai/orca) (권장) | AI가 창을 클릭하고 글자를 입력합니다. |
 | [ego lite](https://github.com/citrolabs/ego-lite) (선택) | AI가 웹 페이지를 사용합니다. |
 
