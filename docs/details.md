@@ -14,7 +14,7 @@ Windows that ask for permission, a password, a login, or a payment appear on you
 
 ## See a window that the AI opened
 
-Click the icon of the app in the Dock. Its windows move to your monitor, and from then on the app is yours. An app that has just started may not react. Click it again after a few seconds.
+Click the icon of the app in the Dock. Its windows move to your monitor, and from then on the app is yours. An app that has just started may not respond. Click it again after a few seconds.
 
 The same happens when macOS hands a file that you opened to an app of the AI. That app moves to your monitor. If the file does not appear, click the app in the Dock.
 
@@ -34,7 +34,7 @@ Run `ai-display list` to see which windows the AI has open now.
 
 - "Displays have separate Spaces" must be on in System Settings, under "Desktop & Dock". It is on by default.
 - The pointer can stop for about 0.2 seconds when the virtual monitor turns on or off. That is why it turns on and off only after you have not touched the mouse or keyboard for 3 seconds. If there is no such pause for 1 minute, the AI opens no window and tries again later.
-- The virtual monitor does not turn on while your monitors are off. The AI does work that needs a window after they turn on.
+- The virtual monitor does not turn on while your monitors are off. Work that needs a window waits until your monitors are on again.
 - Apps that the AI opened also have an icon in the Dock. If an app that you do not know stays there, click it and quit it.
 - Files that the AI opened also appear in the recent items of the app and of the Apple menu.
 - The AI cannot open editors such as Word, Excel, PowerPoint, Hancom Hangul, and Visual Studio Code. They store unsaved text on their own, and it is not known whether your text is safe when the AI opens a second copy.
