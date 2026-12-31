@@ -27,5 +27,5 @@
   <text x="250" y="358" font-size="24" font-weight="700" fill="#1f2937">Your screen</text>
   <text x="250" y="384" font-size="16" fill="#4b5563">You keep working here</text>
   <text x="710" y="358" font-size="24" font-weight="700" fill="#5b4bd6">AI display</text>
-  <text x="710" y="384" font-size="16" fill="#4b5563">The windows of the AI appear only here</text>
+  <text x="710" y="384" font-size="16" fill="#4b5563">The AI's windows appear only here</text>
 </svg>
