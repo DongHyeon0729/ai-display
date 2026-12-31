@@ -1,5 +1,6 @@
 // System calls that Apple does not publish. A macOS update can change them; test/run.sh shows whether they still work.
 #import <Cocoa/Cocoa.h>
+#include <mach-o/utils.h>
 #include <servers/bootstrap.h>
 
 @interface CGVirtualDisplayMode : NSObject
