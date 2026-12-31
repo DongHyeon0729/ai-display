@@ -283,7 +283,7 @@ final class Keeper: NSObject {
     let size = CGDisplayBounds(CGMainDisplayID()).size, (width, height) = (UInt32(size.width), UInt32(size.height)), millimeters = 25.4 / 96
     let descriptor = CGVirtualDisplayDescriptor()
     descriptor.setDispatchQueue(.main)
-    descriptor.name = "AI 작업 화면"
+    descriptor.name = Locale.preferredLanguages.first?.split(separator: "-").first == "ko" ? "AI 작업 화면" : "AI Display"
     (descriptor.maxPixelsWide, descriptor.maxPixelsHigh) = (width, height)
     descriptor.sizeInMillimeters = CGSize(width: size.width * millimeters, height: size.height * millimeters)
     (descriptor.vendorID, descriptor.productID, descriptor.serialNum) = (vendor, 1, width << 16 | height)
