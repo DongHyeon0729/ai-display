@@ -679,6 +679,24 @@ func isDocumentApp(_ app: URL) -> Bool {
   } ?? false
 }
 
+/// The macOS that this app needs when this Mac has an older one. macOS reads it from the Info.plist and from the program, and the two can differ.
+func newerMacOS(for app: URL) -> String? {
+  let bundle = Bundle(url: app)
+  var needed = [bundle?.object(forInfoDictionaryKey: "LSMinimumSystemVersion") as? String].compactMap { $0 }
+  _ = macho_best_slice(bundle?.executablePath ?? "") { program, _, _ in
+    var next = UnsafeRawPointer(program) + MemoryLayout<mach_header_64>.size
+    for _ in 0..<program.pointee.ncmds {
+      let command = next.load(as: build_version_command.self)
+      if command.cmd == LC_BUILD_VERSION && command.platform == PLATFORM_MACOS { needed.append("\(command.minos >> 16).\(command.minos >> 8 & 0xFF).\(command.minos & 0xFF)") }
+      next += Int(command.cmdsize)
+    }
+  }
+  return needed.first { version in
+    let parts = version.split(separator: ".").map { Int($0) ?? 0 } + [0, 0, 0]
+    return !ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: parts[0], minorVersion: parts[1], patchVersion: parts[2]))
+  }
+}
+
 /// Why a new copy of this app could harm what the owner has in it. Nil when it cannot.
 func objection(to app: URL, with arguments: [String], showsFile: Bool) -> String? {
   let name = app.deletingPathExtension().lastPathComponent, bundle = Bundle(url: app), id = bundle?.bundleIdentifier ?? ""
@@ -724,12 +742,16 @@ func open(_ arguments: [String]) {
   if app == nil, let first = items.first, first.pathExtension == "app" { app = items.removeFirst() }
   if app == nil, let first = items.first { app = NSWorkspace.shared.urlForApplication(toOpen: first) }
   guard let app else { fail(usage) }
+  let name = app.deletingPathExtension().lastPathComponent
+  // macOS would refuse the app too, but in a window on the owner's screen, and once more for every try.
+  if let version = newerMacOS(for: app) {
+    fail("\(name) needs macOS \(version), and this Mac has an older one, so it cannot run here. If you built it, build it for an older macOS, for example with: swiftc -target $(uname -m)-apple-macos13")
+  }
   // Tests set this to the only apps they may start, so a mistake in a test cannot start an app of the owner.
   if let allowed = ProcessInfo.processInfo.environment["AI_DISPLAY_TEST_APPS"], !allowed.split(separator: ":").contains(Substring(app.path)) {
     fail("a test may not start \(app.path)")
   }
   if let reason = objection(to: app, with: extra, showsFile: !items.isEmpty) { fail(reason) }
-  let name = app.deletingPathExtension().lastPathComponent
   // With these two words a document app neither opens nor changes the unsaved text of the owner, and the owner never finds that of an agent in the app.
   if isDocumentApp(app) { extra = ["-ApplePersistenceIgnoreState", "YES"] + extra }
   if !extra.isEmpty && InSandbox() { fail("macOS starts an app without its arguments when the caller runs in a sandbox. Run this outside the sandbox.") }
