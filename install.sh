@@ -69,7 +69,7 @@ install() {
       "시스템 설정의 '데스크탑 및 Dock'에서 '각각의 Spaces가 있는 디스플레이'를 켠 뒤 로그아웃하고 다시 로그인하십시오."
   fi
   tell "Next step: add the rules to the global instructions of your AI. $repository#2-give-your-ai-the-rules" \
-    "다음 단계: AI의 전역 지침에 규칙을 추가하십시오. $repository/blob/main/README.ko.md#2-ai에게-규칙-알려-주기"
+    "다음 단계: AI의 전역 지침에 규칙을 추가하십시오. $repository#2-give-your-ai-the-rules"
 }
 
 install
