@@ -1,7 +1,5 @@
 # More details
 
-**English** | [한국어](details.ko.md)
-
 The [README](../README.md) covers installation and basic use.
 
 ## When it turns on and off
@@ -37,7 +35,7 @@ Run `ai-display list` to see which windows the AI has open now.
 - The virtual monitor does not turn on while your monitors are off. Work that needs a window waits until your monitors are on again.
 - Apps that the AI opened also have an icon in the Dock. If an app that you do not know stays there, click it and quit it.
 - Files that the AI opened also appear in the recent items of the app and of the Apple menu.
-- The AI cannot open editors such as Word, Excel, PowerPoint, Hancom Hangul, and Visual Studio Code. They store unsaved text on their own, and it is not known whether your text is safe when the AI opens a second copy.
+- The AI cannot open editors such as Word, Excel, PowerPoint, and Visual Studio Code. They store unsaved text on their own, and it is not known whether your text is safe when the AI opens a second copy.
 - The AI cannot open a second copy of an app that you have open. The only exception is opening a file in a document app such as TextEdit or Preview.
 - If you move your own window to the virtual monitor with a keyboard shortcut, it comes straight back to your monitor. If the AI runs outside Orca, the windows of that app on your other desktops come back with it.
 - If ego lite is closed, it runs without a window while the AI uses web pages. Click ego lite in the Dock to open its window as usual.

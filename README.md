@@ -1,7 +1,5 @@
 # ai-display
 
-**English** | [한국어](README.ko.md)
-
 A tool for Mac that puts the windows your AI agent opens on **a virtual monitor of its own** instead of your screen.
 
 ![You keep working on your screen on the left. The AI's windows appear only on the AI display on the right.](docs/overview.svg)
